@@ -8,6 +8,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 from collections import OrderedDict
 from contextlib import asynccontextmanager
@@ -155,8 +156,13 @@ async def answer(message: dict) -> None:
                "text": {"body": reply[:4096]}} | ({"to": phone} if phone else {"recipient": user_id})
     try:
         async with httpx.AsyncClient(timeout=15) as client:
-            response = await client.post(url, json=payload, headers={"Authorization": f"Bearer {os.getenv('WHATSAPP_TOKEN')}"})
-        whatsapp_last["ответ"] = "отправлен"
+            headers = {"Authorization": f"Bearer {os.getenv('WHATSAPP_TOKEN')}"}
+            response = await client.post(url, json=payload, headers=headers)
+            whatsapp_last["ответ"] = "отправлен"
+            if response.is_error and "131030" in graph_error(response) and re.fullmatch(r"7\d{10}", phone or ""):
+                # Номер не в списке получателей. Кабинет Meta может хранить номера на +7 с лишней восьмёркой: пробуем и так.
+                response = await client.post(url, json=payload | {"to": "78" + phone[1:]}, headers=headers)
+                whatsapp_last["ответ"] = "отправлен (номер с 8)"
         if response.is_error:
             whatsapp_last["ответ"] = graph_error(response)
             log.error("WhatsApp не принял ответ: %s %s", response.status_code, response.text[:300])

@@ -352,6 +352,20 @@ class Web(unittest.TestCase):
     def test_self_check_expired_token(self):
         self.assertIn("код Meta 190", self.self_check({"error": {"code": 190}})[0]["токен"])
 
+    def test_kz_number_retried_in_dashboard_format(self):
+        def failed(code):
+            return SimpleNamespace(is_error=True, status_code=400, text="", json=lambda: {"error": {"code": code}})
+        ok = SimpleNamespace(is_error=False)
+        for i, (answers, sent_to, status) in enumerate([
+                ([failed(131030), ok], ["77010000000", "787010000000"], "отправлен (номер с 8)"),
+                ([failed(131030), failed(131030)], ["77010000000", "787010000000"], "ошибка 400, код Meta 131030"),
+                ([failed(190)], ["77010000000"], "ошибка 400, код Meta 190")]):
+            message = {"id": f"wamid.kz{i}", "from": "77010000000", "type": "text", "text": {"body": "спасибо"}}
+            with self.subTest(status=status), patch.object(server.httpx.AsyncClient, "post", new=AsyncMock(side_effect=answers)) as sent:
+                self.post({"entry": [{"changes": [{"value": {"messages": [message]}}]}]})
+                self.assertEqual([c.kwargs["json"]["to"] for c in sent.await_args_list], sent_to)
+                self.assertEqual(server.whatsapp_last["ответ"], status)
+
     def test_privacy_page_is_public(self):
         for path in ("/privacy", "/terms"):
             r = self.http.get(path)
