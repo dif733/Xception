@@ -99,7 +99,10 @@ class Bot:
             else:
                 last = s.last_reply.replace(s.address, "[адрес]") if s.address else s.last_reply
                 r = await self.gemini.understand(text, now, last)
+            known = set(s.allergies)
             reply = re.sub(r"(?<=\d) (?=\d{3}(?!\d)|₸)", "\u00a0", self.turn(s, r, text, address, now))   # цена не рвётся между строками
+            if (new := [a for a in s.allergies if a not in known]) and "ллерги" not in reply:
+                reply = join(T[s.language]["allergy_noted"].format(foods=", ".join(new)), reply)
             s.last_reply = reply
             return reply
 
@@ -514,9 +517,9 @@ class Bot:
             lines.append(t["mismatch"].format(items="», «".join(odd)))
         for food in [f for f in s.exclude + s.allergies if any(i.mentions(f) for i in items)]:
             who = "», «".join(i.name for i in items if i.mentions(food))
-            lines.append(t["comp_yes"].format(name=who, foods=food))
-        if s.allergies:
-            lines.append(t["allergy"].format(foods=", ".join(s.allergies)))
+            lines.append(t["allergy_yes" if food in s.allergies else "comp_yes"].format(name=who, foods=food))
+        if hidden := [f for f in s.allergies if not any(i.mentions(f) for i in items)]:
+            lines.append(t["allergy"].format(foods=", ".join(hidden)))
         elif s.exclude and not any(i.mentions(f) for f in s.exclude for i in items):
             lines.append(t["exclude"].format(foods=", ".join(s.exclude)))
         if variants:
@@ -595,7 +598,7 @@ class Bot:
                 lines.append(t["hot_warn"].format(items=item.name))
             for food in s.exclude + s.allergies:
                 if item.mentions(food):
-                    lines.append(t["comp_yes"].format(name=item.name, foods=food))
+                    lines.append(t["allergy_yes" if food in s.allergies else "comp_yes"].format(name=item.name, foods=food))
         if done:
             lines.insert(0, t["added"].format(items=", ".join(done)))
             if s.limit and total(s.cart) > s.limit:
@@ -847,6 +850,6 @@ def asked_food(text: str) -> str | None:
     if not re.search(r"есть ли|бар ма|содерж|состав|кладете|добавляете", t):
         return None
     for pattern, name in menu._FOOD_ASK:
-        if pattern.search(t) and (name not in ("мясо", "рыба", "морепродукты") or re.search(r"\bв\b|содерж|состав", t)):
+        if pattern.search(t) and (name not in ("мясо", "рыба", "морепродукты", "курица", "говядина", "баранина", "конина") or re.search(r"\bв\b|содерж|состав", t)):
             return name
     return None

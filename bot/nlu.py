@@ -18,7 +18,8 @@ from pydantic import BaseModel, Field
 from . import menu, parse
 
 log = logging.getLogger("nlu")
-DEADLINE = 4.0           # секунд на одну модель; дальше пробуем следующую или разбор кодом
+DEADLINE = 6.0           # сколько всего ждём модели; дальше отвечаем по разбору кодом
+HEDGE = 2.0              # первая модель молчит столько секунд: параллельно спрашиваем вторую
 
 Course = Literal["main", "breakfast", "soup", "salad", "dessert", "drink", "snack"]
 Action = Literal["add", "remove", "replace", "another", "cheaper", "menu", "composition", "cancel"]
@@ -75,6 +76,7 @@ class Result:
     params: Understood
     at: datetime | None       # запрошенное время заказа
     source: str               # имя модели или "code"
+    sure: bool = False        # язык виден по словам сообщения
 
 
 _TAGS = {
@@ -107,6 +109,8 @@ def exclusions(text: str) -> tuple[list[str], list[str]]:
     words += re.findall(r"([а-я]+?)(?:сыз|сиз)\b", t)
     if re.search(r"вегетариан|веган|постн", t):
         words += ["мясо", "рыба", "морепродукты"] + (["молоко", "яйца"] if re.search(r"веган|постн", t) else [])
+    if allergy and not any(menu.food_group(w) in menu.FOODS for w in words):      # «есть ли там орехи? у меня аллергия»
+        words += [name for pattern, name in menu._FOOD_ASK if pattern.search(t)]
     known = list(dict.fromkeys(g for w in words if (g := menu.food_group(w)) in menu.FOODS))
     return ([], known) if allergy else (known, [])
 
@@ -127,6 +131,8 @@ def from_code(text: str, now: datetime) -> Result:
     dishes, course = [], "drink" if re.search(r"\bпопить\b|ишетин", t) else None
     for name, quantity, rid in ([] if intent != "order" else menu.find_dishes(text)):
         kind = menu.tokens(name)
+        if menu.food_group(name) in allergies:                  # аллерген это не заказ
+            continue
         if len(kind) == 1 and kind[0] in menu.GENERIC:          # «суп», «что-нибудь сладкое»: раздел, а не блюдо
             course = menu.GENERIC[kind[0]]
         elif kind != ["кофе"]:
@@ -142,7 +148,7 @@ def from_code(text: str, now: datetime) -> Result:
         budget_per_person=bool(money and money.per_person), spicy=parse.spicy(text),
         kids=bool(re.search(r"\bдет(?:и|ей|ям|ск\w+)\b|ребен|\bбала(?:лар\w*|га|м\w*)?\b", t)),
         mode=parse.mode(text), zone=parse.zone(text), asap=bool(moment and moment.asap))
-    return Result(params, moment.at if moment else None, "code")
+    return Result(params, moment.at if moment else None, "code", bool(kk_words or _RU_WORDS.search(t)))
 
 
 def merge(code: Result, model: Understood, model_name: str, now: datetime) -> Result:
@@ -164,7 +170,8 @@ def merge(code: Result, model: Understood, model_name: str, now: datetime) -> Re
         p.budget = None
     if c.intent != "order":
         p.intent = c.intent
-    p.language = c.language if c.language == "kk" else p.language
+    p.dishes = [d for d in p.dishes if menu.food_group(d.name) not in p.allergies]
+    p.language = c.language if code.sure else p.language
     p.asap = c.asap or model.asap
     p.kids = c.kids or model.kids
     at = code.at
@@ -186,6 +193,7 @@ class Gemini:
     def __init__(self, client=None, models: list[str] | None = None):
         self.client = client
         self.models = models if models is not None else [m.strip() for m in os.getenv("GEMINI_MODELS", "gemini-3.5-flash-lite,gemini-3.6-flash").split(",") if m.strip()]
+        self.status: dict[str, str] = {}          # чем кончился последний запрос, видно в /health
         self.paused: dict[str, float] = {}         # модель -> до какого момента её не трогаем
         if client is None and os.getenv("GEMINI_API_KEY"):
             self.client = make_client(os.environ["GEMINI_API_KEY"])
@@ -195,20 +203,45 @@ class Gemini:
             return None
         masked = parse.hide_address(re.sub(r"\+?\d(?:[\s()-]?\d){9,}", "[номер]", text))     # телефоны и адреса наружу не отправляем
         prompt = f"Прошлый ответ бота: {last_reply[-400:] or 'нет'}\n\nСообщение гостя: {masked}"
-        for model in self.models:
-            if self.paused.get(model, 0) > time.monotonic():
-                continue
-            try:
-                reply = await asyncio.wait_for(self.client.aio.interactions.create(
-                    model=model, input=prompt, system_instruction=PROMPT, store=False,
-                    generation_config={"thinking_level": "minimal"},
-                    response_format={"type": "text", "mime_type": "application/json", "schema": Understood.model_json_schema()}), DEADLINE)
-                return Understood.model_validate_json(reply.output_text), model
-            except Exception as error:             # любая ошибка модели не должна оставить гостя без ответа
-                status = getattr(error, "status_code", None)
-                self.paused[model] = time.monotonic() + (60 if status == 429 else 300 if status in (400, 401, 403, 404) else 20)
-                log.warning("%s недоступна (%s %s), пробуем дальше", model, type(error).__name__, status)
-        return None
+        queue = [m for m in self.models if self.paused.get(m, 0) <= time.monotonic()]
+        running: set[asyncio.Task] = set()
+        end = time.monotonic() + DEADLINE
+        try:
+            while queue or running:
+                if queue:
+                    running.add(asyncio.create_task(self.call(queue.pop(0), prompt)))
+                left = end - time.monotonic()
+                done, running = await asyncio.wait(running, timeout=max(0, min(left, HEDGE) if queue else left), return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    if task.result():
+                        return task.result()
+                if time.monotonic() >= end:
+                    break
+            return None
+        finally:
+            for task in running:                   # опоздавших не ждём
+                task.cancel()
+
+    async def call(self, model: str, prompt: str) -> tuple[Understood, str] | None:
+        """Один запрос к модели. Любая её ошибка не должна оставить гостя без ответа."""
+        started = time.monotonic()
+        try:
+            reply = await self.client.aio.interactions.create(
+                model=model, input=prompt, system_instruction=PROMPT, store=False,
+                generation_config={"thinking_level": "minimal"},
+                response_format={"type": "text", "mime_type": "application/json", "schema": Understood.model_json_schema()})
+            result = Understood.model_validate_json(reply.output_text)
+            self.status[model] = f"ok, {time.monotonic() - started:.1f} с"
+            return result, model
+        except asyncio.CancelledError:
+            self.status[model] = f"не успела за {time.monotonic() - started:.1f} с"
+            raise
+        except Exception as error:
+            status = getattr(error, "status_code", None)
+            self.status[model] = f"{type(error).__name__} {status or ''}".strip()
+            self.paused[model] = time.monotonic() + (60 if status == 429 else 300 if status in (400, 401, 403, 404) else 20)
+            log.warning("%s недоступна (%s %s), пробуем дальше", model, type(error).__name__, status)
+            return None
 
     async def understand(self, text: str, now: datetime, last_reply: str = "") -> Result:
         code = from_code(text, now)

@@ -2,6 +2,7 @@
 
 Запуск: uvicorn bot.server:app --port 8000
 """
+import asyncio
 import hashlib
 import hmac
 import json
@@ -9,6 +10,7 @@ import logging
 import os
 import secrets
 from collections import OrderedDict
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
@@ -28,7 +30,18 @@ logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
 log = logging.getLogger("server")
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+@asynccontextmanager
+async def warm_up(_):
+    """Первый запрос к Gemini самый долгий, поэтому делаем его при запуске, а не при первом госте."""
+    if bot.gemini.client is not None:
+        task = asyncio.create_task(bot.gemini.call(bot.gemini.models[0], "Сообщение гостя: плов"))
+        yield
+        task.cancel()
+    else:
+        yield
+
+
+app = FastAPI(lifespan=warm_up, docs_url=None, redoc_url=None, openapi_url=None)
 bot = Bot(Gemini(), Store())
 seen: OrderedDict[str, None] = OrderedDict()       # Meta может прислать одно сообщение несколько раз
 
@@ -45,7 +58,7 @@ def page():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "gemini": bot.gemini.client is not None, "whatsapp": bool(os.getenv("WHATSAPP_TOKEN"))}
+    return {"ok": True, "gemini": bot.gemini.client is not None, "models": bot.gemini.status, "whatsapp": bool(os.getenv("WHATSAPP_TOKEN"))}
 
 
 @app.post("/api/chat")

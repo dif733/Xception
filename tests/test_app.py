@@ -62,6 +62,20 @@ class Fallback(unittest.TestCase):
         with patch.object(nlu, "DEADLINE", 0.05):
             self.assertEqual(asyncio.run(nlu.Gemini(client, ["a"]).understand("плов", NOON)).source, "code")
 
+    def test_slow_model_does_not_block_second(self):
+        async def reply(model, **_):
+            await asyncio.sleep(5 if model == "a" else 0)
+            return SimpleNamespace(output_text='{"people": 4}')
+        client, create = fake()
+        create.side_effect = reply
+        with patch.object(nlu, "HEDGE", 0.05):
+            r = asyncio.run(nlu.Gemini(client, ["a", "b"]).understand("плов", NOON))
+        self.assertEqual((r.source, r.params.people), ("b", 4))
+
+    def test_language_follows_the_words(self):
+        r, _, _ = understand("Сәлем! Хочу что-нибудь азиатское, нас двое", '{"language": "kk"}')
+        self.assertEqual(r.params.language, "ru")
+
     def test_phone_is_masked(self):
         _, create, _ = understand("плов, мой номер +7 701 123 45 67", "{}")
         sent = create.await_args.kwargs
@@ -174,6 +188,23 @@ class Dialog(unittest.TestCase):
         self.assertIn("ничего не гарантирую", r[1])
         self.assertIn("гарантировать не могу", r[2])
         self.assertEqual(len(store.panel()["questions"]), 2)
+
+    def test_allergen_is_never_offered(self):
+        nuts = [i.name for i in ITEMS if i.mentions("орехи")]
+        for messages in (["есть ли там орехи? у меня аллергия", "десерт", "2"], ["десерт на двоих", "есть ли там орехи? у меня аллергия", "да"], ["аллергия на арахис, хочу сладкое, я один"]):
+            replies = talk(*messages)
+            with self.subTest(messages=messages):
+                self.assertNotIn("Маленькая плитка", " ".join(replies))
+                offers = [r for r in replies[(1 if messages[0].startswith("десерт") else 0):] if "Итого" in r]
+                self.assertFalse([n for r in offers for n in nuts if f"{n} " in r and "Не советую брать" not in r])
+        self.assertIn("Аллергию (орехи) учту", talk("что-нибудь", "есть ли там орехи? у меня аллергия")[1])
+        self.assertIn("Не советую брать", talk("аллергия на орехи", "хочу пахлаву")[1])
+
+    def test_without_horse_meat(self):
+        r = talk("Мы с семьёй, 6 человек, хотим казахскую кухню", "а чего-нибудь без конины?")[1]
+        self.assertIn("не указано: конина", r)
+        self.assertNotIn("кон", re.sub("не указано: конина", "", r).lower().replace("оконч", ""))
+        self.assertNotIn("Кур", talk("бургер без курицы")[0])
 
     def test_change_mind_at_confirmation(self):
         store = Store(":memory:")
