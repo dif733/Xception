@@ -43,6 +43,8 @@ async def warm_up(_):
 
 app = FastAPI(lifespan=warm_up, docs_url=None, redoc_url=None, openapi_url=None)
 bot = Bot(Gemini(), Store())
+WHATSAPP = ("WHATSAPP_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN")
+whatsapp_last: dict[str, str] = {}                 # чем кончились последние события, видно в /health (без номеров и текстов)
 seen: OrderedDict[str, None] = OrderedDict()       # Meta может прислать одно сообщение несколько раз
 
 
@@ -58,7 +60,8 @@ def page():
 
 @app.get("/health")
 def health():
-    return {"ok": True, "gemini": bot.gemini.client is not None, "models": bot.gemini.status, "whatsapp": bool(os.getenv("WHATSAPP_TOKEN"))}
+    return {"ok": True, "gemini": bot.gemini.client is not None, "models": bot.gemini.status, "whatsapp": bool(os.getenv("WHATSAPP_TOKEN")),
+            "whatsapp_missing": [n for n in WHATSAPP if not os.getenv(n)], "whatsapp_last": whatsapp_last}
 
 
 @app.post("/api/chat")
@@ -99,7 +102,9 @@ def verify(request: Request):
     q, expected = request.query_params, os.getenv("WHATSAPP_VERIFY_TOKEN", "")
     given = q.get("hub.verify_token", "")
     if expected and q.get("hub.mode") == "subscribe" and hmac.compare_digest(given.encode(), expected.encode()):
+        whatsapp_last["webhook"] = "подтверждён"
         return PlainTextResponse(q.get("hub.challenge", ""))
+    whatsapp_last["webhook"] = "не совпал WHATSAPP_VERIFY_TOKEN"
     return Response(status_code=403)
 
 
@@ -113,6 +118,7 @@ def signature_ok(body: bytes, header: str) -> bool:
 async def receive(request: Request, background: BackgroundTasks):
     body = await request.body()
     if not signature_ok(body, request.headers.get("X-Hub-Signature-256", "")):
+        whatsapp_last["входящее"] = "подпись не сошлась, проверьте WHATSAPP_APP_SECRET"
         return Response(status_code=403)
     for entry in json.loads(body).get("entry", []):
         for change in entry.get("changes", []):
@@ -120,10 +126,19 @@ async def receive(request: Request, background: BackgroundTasks):
                 if message.get("id") in seen:
                     continue
                 seen[message.get("id")] = None
+                whatsapp_last["входящее"] = "получено"
                 while len(seen) > 10_000:
                     seen.popitem(last=False)
                 background.add_task(answer, message)
     return Response(status_code=200)               # отвечаем сразу, иначе Meta пришлёт сообщение повторно
+
+
+def graph_error(response) -> str:
+    """Код ошибки Meta без текста: 190 это истёкший токен, 131030 это номер не в списке получателей."""
+    try:
+        return f"ошибка {response.status_code}, код Meta {response.json()['error']['code']}"
+    except (ValueError, KeyError, TypeError):
+        return f"ошибка {response.status_code}"
 
 
 async def answer(message: dict) -> None:
@@ -139,7 +154,9 @@ async def answer(message: dict) -> None:
     try:
         async with httpx.AsyncClient(timeout=15) as client:
             response = await client.post(url, json=payload, headers={"Authorization": f"Bearer {os.getenv('WHATSAPP_TOKEN')}"})
+        whatsapp_last["ответ"] = "отправлен"
         if response.is_error:
+            whatsapp_last["ответ"] = graph_error(response)
             log.error("WhatsApp не принял ответ: %s %s", response.status_code, response.text[:300])
     except httpx.HTTPError as error:
         log.error("WhatsApp недоступен: %s", type(error).__name__)

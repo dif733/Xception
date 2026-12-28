@@ -312,6 +312,15 @@ class Web(unittest.TestCase):
             self.assertEqual(self.http.post("/api/operator/orders/1", json={"status": "чужой"}, auth=("x", "p")).status_code, 400)
             self.assertEqual(self.http.get("/api/operator", auth=("x", "p")).json()["orders"][0]["status"], "принят")
 
+    def test_health_shows_expired_token(self):
+        message = {"id": "wamid.2", "from": "77000000000", "type": "text", "text": {"body": "спасибо"}}
+        bad = SimpleNamespace(is_error=True, status_code=401, text="", json=lambda: {"error": {"code": 190}})
+        with patch.object(server.httpx.AsyncClient, "post", new=AsyncMock(return_value=bad)):
+            self.post({"entry": [{"changes": [{"value": {"messages": [message]}}]}]})
+        health = self.http.get("/health")
+        self.assertIn("код Meta 190", health.json()["whatsapp_last"]["ответ"])
+        self.assertNotIn("7700", health.text)
+
     def test_status_updates_ignored(self):
         self.assertEqual(self.post({"entry": [{"changes": [{"value": {"statuses": [{"id": "1"}]}}]}]}).status_code, 200)
 
