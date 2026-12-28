@@ -1,0 +1,18 @@
+# Настройки хостинга Render. Секретов здесь нет: Render спросит их при создании сервиса.
+services:
+  - type: web
+    name: mk-family-bot
+    runtime: python
+    plan: free
+    region: frankfurt
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn bot.server:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    autoDeployTrigger: commit
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.14.6
+      - key: GEMINI_API_KEY        # можно оставить пустым и вписать позже
+        sync: false
+      - key: OPERATOR_PASSWORD     # Render придумает сам, посмотреть можно в разделе Environment
+        generateValue: true

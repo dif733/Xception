@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MK Family: заказ еды</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: #efe9e1; color: #1d1b19; font: 16px/1.45 system-ui, sans-serif; }
+  header { background: #1f5c4a; color: #fff; padding: 14px 20px; }
+  h1 { margin: 0; font-size: 18px; }
+  header p { margin: 2px 0 0; font-size: 14px; color: #dcebe5; }
+  main { flex: 1; overflow-y: auto; }
+  #log { max-width: 720px; margin: 0 auto; padding: 20px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 85%; padding: 10px 14px; border-radius: 14px; white-space: pre-wrap; overflow-wrap: anywhere; background: #fff; align-self: flex-start; }
+  .me { background: #d3ecdf; align-self: flex-end; }
+  .wait { color: #5f5953; }
+  #start { display: flex; flex-wrap: wrap; gap: 8px; }
+  #start button { background: #fff; color: #1f5c4a; border: 1px solid #1f5c4a; }
+  footer { background: #fff; padding: 12px 16px; }
+  form { max-width: 720px; margin: 0 auto; display: flex; gap: 8px; }
+  input { flex: 1; min-width: 0; font: inherit; padding: 10px 14px; border: 1px solid #8a837b; border-radius: 10px; }
+  button { font: inherit; padding: 10px 16px; border: 0; border-radius: 10px; background: #1f5c4a; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: default; }
+  :focus-visible { outline: 3px solid #d98a29; outline-offset: 2px; }
+</style>
+</head>
+<body>
+<header><h1>MK Family: заказ еды</h1><p>Прототип для хакатона. Не вводите настоящие адреса и телефоны.</p></header>
+<main><div id="log" aria-live="polite">
+  <div class="msg">Здравствуйте! Сәлеметсіз бе! Напишите, что хочется поесть, на сколько человек и какой бюджет.</div>
+  <div id="start">
+    <button type="button">Хочу азиатское, нас двое, до 7 000 ₸</button>
+    <button type="button">Маған екі адамға бірдеңе керек</button>
+    <button type="button">Что-нибудь до 5 000 ₸</button>
+  </div>
+</div></main>
+<footer><form><input aria-label="Сообщение" placeholder="Напишите сообщение" maxlength="1000" autocomplete="off" autofocus><button>Отправить</button></form></footer>
+<script>
+  const log = document.getElementById('log'), form = document.querySelector('form'), input = document.querySelector('input'), send = form.querySelector('button');
+  let session = sessionStorage.getItem('session');
+  if (!session) {
+    session = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+    sessionStorage.setItem('session', session);
+  }
+  function add(text, cls) {
+    const el = document.createElement('div');
+    el.className = 'msg ' + cls; el.textContent = text; log.append(el); el.scrollIntoView({block: 'end'});
+    return el;
+  }
+  async function say(text) {
+    document.getElementById('start')?.remove();
+    add(text, 'me');
+    const wait = add('Печатает…', 'wait');
+    send.disabled = true;
+    try {
+      const r = await fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({session, text})});
+      if (!r.ok) throw new Error(r.status);
+      wait.textContent = (await r.json()).reply;
+      wait.className = 'msg';
+    } catch { wait.textContent = 'Сообщение не дошло. Проверьте интернет и отправьте ещё раз.'; }
+    send.disabled = false; wait.scrollIntoView({block: 'end'}); input.focus();
+  }
+  form.addEventListener('submit', e => { e.preventDefault(); const t = input.value.trim(); if (t && !send.disabled) { input.value = ''; say(t); } });
+  document.getElementById('start').addEventListener('click', e => { if (e.target.matches('button')) say(e.target.textContent); });
+</script>
+</body>
+</html>
