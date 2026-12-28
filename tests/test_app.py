@@ -72,6 +72,19 @@ class Fallback(unittest.TestCase):
             r = asyncio.run(nlu.Gemini(client, ["a", "b"]).understand("плов", NOON))
         self.assertEqual((r.source, r.params.people), ("b", 4))
 
+    def test_clear_request_does_not_wait_long(self):
+        async def slow(**_):
+            await asyncio.sleep(5)
+        client, create = fake()
+        create.side_effect = slow
+        with patch.object(nlu, "SHORT", 0.05):
+            r = asyncio.run(asyncio.wait_for(nlu.Gemini(client, ["a"]).understand("Накорми троих на 500 ₸", NOON), 1))
+        self.assertEqual((r.source, r.params.people, r.params.budget), ("code", 3, 500))
+
+    def test_warm_food_and_couple(self):
+        self.assertEqual(understand("что-нибудь согревающее", '{"course": "drink"}')[0].params.course, "soup")
+        self.assertEqual(nlu.from_code("мы с подругой хотим лёгкий ужин", NOON).params.people, 2)
+
     def test_language_follows_the_words(self):
         r, _, _ = understand("Сәлем! Хочу что-нибудь азиатское, нас двое", '{"language": "kk"}')
         self.assertEqual(r.params.language, "ru")

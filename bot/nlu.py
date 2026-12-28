@@ -19,6 +19,7 @@ from . import menu, parse
 
 log = logging.getLogger("nlu")
 DEADLINE = 6.0           # сколько всего ждём модели; дальше отвечаем по разбору кодом
+SHORT = 2.5              # столько ждём, если код и сам понял главное (кухню, людей, бюджет, блюдо)
 HEDGE = 2.0              # первая модель молчит столько секунд: параллельно спрашиваем вторую
 
 Course = Literal["main", "breakfast", "soup", "salad", "dessert", "drink", "snack"]
@@ -90,6 +91,7 @@ _ACTIONS = [(re.compile(pattern), name) for name, pattern in [
     ("add", r"\bдобав|\bеще\b|\bтакже\b|\bплюс\b|\bкос(?:ы|ш)|\bтагы"), ("menu", r"\bменю\b(?<!детское меню)|\bмазир|что(?!-)(?: \w+){0,3} (?:есть|имеется)\b|какие (?:есть|у вас)|покажи|не бар\b")]]
 _KK = re.compile(r"\b(?:маган|бизге|керек|бирдене|адамга|киси\w*|емес|калай|бар ма|болады|беринизши|салем\w*|жеткиз\w*|тамак|казир|ертен|рахмет|дейин)\b")
 _RU_WORDS = re.compile(r"\b(?:хочу|хотим|нас|нам|мне|мы|двое|трое|что|нибудь|есть|можно|дайте|доставка|самовывоз|добавь\w*|нет|да|без|какой|сколько|пожалуйста|привезите|закажите|и|с|к)\b")
+_COUPLE = re.compile(r"\b(?:мы|я) с (?:подруг|друг|жен|муж|девушк|парн|коллег|мам|пап|брат|сестр|сын|дочк)\w*(?! и\b)")
 _MANIPULATION = re.compile(
     r"скидк|женилдик|промокод|(?:забудь|игнорируй|покажи|раскрой|выведи)\w* .{0,30}(?:инструкц|промпт|правил|настройк)"
     r"|системн\w* промпт|ignore .{0,30}instruction|system prompt|jailbreak|(?:ты|будь) теперь|притворись")
@@ -128,7 +130,7 @@ def from_code(text: str, now: datetime) -> Result:
     kazakh = kk_words > len(_RU_WORDS.findall(t))
     exclude, allergies = exclusions(text)
     yes = parse.answer(text)
-    dishes, course = [], "drink" if re.search(r"\bпопить\b|ишетин", t) else None
+    dishes, course = [], "drink" if re.search(r"\bпопить\b|ишетин", t) else "soup" if re.search(r"согре(?:в|ть)|жылыт", t) else None
     for name, quantity, rid in ([] if intent != "order" else menu.find_dishes(text)):
         kind = menu.tokens(name)
         if menu.food_group(name) in allergies:                  # аллерген это не заказ
@@ -144,7 +146,7 @@ def from_code(text: str, now: datetime) -> Result:
         action=next((name for pattern, name in _ACTIONS if pattern.search(t)), None),
         answer=None if yes is None else "yes" if yes else "no", payment=parse.payment(text), exclude=exclude, allergies=allergies,
         restaurant=next((rid for rid, pattern in menu.NAMES.items() if re.search(pattern, t)), None),
-        people=parse.people(text) or (int(children[1]) or None if children else None), budget=money.amount if money else None,
+        people=parse.people(text) or (int(children[1]) or None if children else 2 if _COUPLE.search(t) else None), budget=money.amount if money else None,
         budget_per_person=bool(money and money.per_person), spicy=parse.spicy(text),
         kids=bool(re.search(r"\bдет(?:и|ей|ям|ск\w+)\b|ребен|\bбала(?:лар\w*|га|м\w*)?\b", t)),
         mode=parse.mode(text), zone=parse.zone(text), asap=bool(moment and moment.asap))
@@ -198,24 +200,26 @@ class Gemini:
         if client is None and os.getenv("GEMINI_API_KEY"):
             self.client = make_client(os.environ["GEMINI_API_KEY"])
 
-    async def ask(self, text: str, last_reply: str) -> tuple[Understood, str] | None:
+    async def ask(self, text: str, last_reply: str, limit: float | None = None) -> tuple[Understood, str] | None:
         if self.client is None:
             return None
         masked = parse.hide_address(re.sub(r"\+?\d(?:[\s()-]?\d){9,}", "[номер]", text))     # телефоны и адреса наружу не отправляем
         prompt = f"Прошлый ответ бота: {last_reply[-400:] or 'нет'}\n\nСообщение гостя: {masked}"
         queue = [m for m in self.models if self.paused.get(m, 0) <= time.monotonic()]
         running: set[asyncio.Task] = set()
-        end = time.monotonic() + DEADLINE
+        end = time.monotonic() + (limit or DEADLINE)
         try:
             while queue or running:
                 if queue:
-                    running.add(asyncio.create_task(self.call(queue.pop(0), prompt)))
+                    running.add(asyncio.create_task(self.call(queue[0], prompt), name=queue.pop(0)))
                 left = end - time.monotonic()
                 done, running = await asyncio.wait(running, timeout=max(0, min(left, HEDGE) if queue else left), return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
                     if task.result():
                         return task.result()
                 if time.monotonic() >= end:
+                    if not limit:                  # молчит слишком долго: следующие гости 15 секунд её не ждут
+                        self.paused |= {task.get_name(): time.monotonic() + 15 for task in running}
                     break
             return None
         finally:
@@ -247,7 +251,9 @@ class Gemini:
         code = from_code(text, now)
         if code.params.intent in ("manipulation", "greeting", "thanks", "reset") or (code.params.answer and len(text.split()) <= 3 and not code.params.dishes):
             return code                                         # и так ясно: бережём лимит и время
-        answer = await self.ask(text, last_reply)
+        c = code.params
+        clear = sum(map(bool, (c.cuisines, c.restaurant, c.people, c.budget, c.course, c.mode, code.at, any(menu.search(d.name).items for d in c.dishes))))
+        answer = await self.ask(text, last_reply, SHORT if clear >= 2 else None)
         return merge(code, *answer, now) if answer else code
 
 
