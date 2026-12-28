@@ -11,6 +11,7 @@ class Store:
     def __init__(self, path: str | None = None):
         self.db = sqlite3.connect(path or os.getenv("DB_PATH", "orders.db"), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        self.fresh: list[tuple[str, int]] = []        # что записано за текущее сообщение: нужно, чтобы гость мог удалить своё
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, created TEXT, guest TEXT, status TEXT, data TEXT);
             CREATE TABLE IF NOT EXISTS questions (id INTEGER PRIMARY KEY AUTOINCREMENT, created TEXT, guest TEXT, text TEXT);
@@ -18,12 +19,24 @@ class Store:
 
     def add_order(self, guest: str, data: dict, now: datetime) -> int:
         with self.db:
-            return self.db.execute("INSERT INTO orders (created, guest, status, data) VALUES (?, ?, ?, ?)",
+            order_id = self.db.execute("INSERT INTO orders (created, guest, status, data) VALUES (?, ?, ?, ?)",
                                    (now.isoformat(" ", "minutes"), guest, STATUSES[0], json.dumps(data, ensure_ascii=False))).lastrowid
+        self.fresh.append(("orders", order_id))
+        return order_id
 
     def add_question(self, guest: str, text: str, now: datetime) -> None:
         with self.db:
-            self.db.execute("INSERT INTO questions (created, guest, text) VALUES (?, ?, ?)", (now.isoformat(" ", "minutes"), guest, text[:500]))
+            row = self.db.execute("INSERT INTO questions (created, guest, text) VALUES (?, ?, ?)", (now.isoformat(" ", "minutes"), guest, text[:500]))
+        self.fresh.append(("questions", row.lastrowid))
+
+    def take_fresh(self) -> list[tuple[str, int]]:
+        fresh, self.fresh = self.fresh, []
+        return fresh
+
+    def delete(self, records: list[tuple[str, int]]) -> None:
+        with self.db:
+            for table, row_id in records:                  # table задаёт только наш код: orders или questions
+                self.db.execute(f"DELETE FROM {table} WHERE id = ?", (row_id,))
 
     def event(self, kind: str, value: str, now: datetime) -> None:
         """kind: cuisine, dish, missing (искали и не нашли)."""

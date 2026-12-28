@@ -17,6 +17,7 @@ from .store import Store
 from .texts import T
 
 Bags = dict[str, Counter]           # ресторан -> {блюдо: количество}
+_DELETE = re.compile(r"\b(?:удали\w*|сотри\w*|стереть)\b.{0,20}\bданные\b|\bдерек\w*.{0,20}(?:жой|ошир)|\bdelete my data\b")
 SOON = timedelta(minutes=80)        # если заказ можно выдать за это время, ресторан считаем открытым
 
 
@@ -81,6 +82,7 @@ class Bot:
     def __init__(self, gemini: Gemini, store: Store, clock=rules.now_aktobe, max_sessions: int = 5000):
         self.gemini, self.store, self.clock, self.max_sessions = gemini, store, clock, max_sessions
         self.sessions: dict[str, Session] = {}
+        self.records: dict[str, list[tuple[str, int]]] = {}      # чьи это заказы и вопросы, до перезапуска
 
     def session(self, key: str) -> Session:
         s = self.sessions.pop(key, None) or Session(guest=label(key))
@@ -93,6 +95,10 @@ class Bot:
         s = self.session(key)
         async with s.lock:                          # два сообщения подряд обрабатываем по очереди
             now = self.clock()
+            if _DELETE.search(parse.fold(text)):
+                self.store.delete(self.records.pop(key, []))
+                self.sessions.pop(key, None)
+                return T["kk" if "дерек" in parse.fold(text) else "ru"]["deleted"]
             address = parse.address(text, asked=s.pending == "address")
             if address and s.pending == "address":
                 r = Result(menu_free(self.gemini, text, now), parse_at(text, now), "code")
@@ -101,6 +107,8 @@ class Bot:
                 r = await self.gemini.understand(text, now, last)
             known = set(s.allergies)
             reply = re.sub(r"(?<=\d) (?=\d{3}(?!\d)|₸)", "\u00a0", self.turn(s, r, text, address, now))   # цена не рвётся между строками
+            if fresh := self.store.take_fresh():
+                self.records.setdefault(key, []).extend(fresh)
             if (new := [a for a in s.allergies if a not in known]) and "ллерги" not in reply:
                 reply = join(T[s.language]["allergy_noted"].format(foods=", ".join(new)), reply)
             s.last_reply = reply

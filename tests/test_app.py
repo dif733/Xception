@@ -242,6 +242,21 @@ class Dialog(unittest.TestCase):
         asyncio.run(bot.handle("wa:77001234567", "позовите оператора"))
         self.assertEqual(store.panel()["questions"][0]["guest"], "WhatsApp …4567")
 
+    def test_guest_deletes_only_own_data(self):
+        for text in ("Удалить мои данные", "удалите, пожалуйста, мои данные", "деректерімді жойыңыз", "Delete my data"):
+            store = Store(":memory:")
+            bot = Bot(nlu.Gemini(SimpleNamespace(), []), store, clock=lambda: NOON)
+
+            async def run():
+                for key in ("wa:77001234567", "wa:77771234567"):              # последние четыре цифры одинаковые
+                    await bot.handle(key, "позовите оператора")
+                return await bot.handle("wa:77001234567", text)
+            with self.subTest(text=text):
+                reply = asyncio.run(run())
+                self.assertTrue("удалил" in reply or "жойылды" in reply, reply)
+                self.assertEqual(len(store.panel()["questions"]), 1)
+                self.assertEqual(list(bot.sessions), ["wa:77771234567"])
+
     def test_every_price_is_from_menu(self):
         """Случайные разговоры: бот не падает, а каждая пара «блюдо цена» есть в базе."""
         prices = {(i.name, i.price) for i in ITEMS}
@@ -311,6 +326,12 @@ class Web(unittest.TestCase):
             self.assertEqual(self.http.post("/api/operator/orders/1", json={"status": "принят"}, auth=("x", "p")).status_code, 200)
             self.assertEqual(self.http.post("/api/operator/orders/1", json={"status": "чужой"}, auth=("x", "p")).status_code, 400)
             self.assertEqual(self.http.get("/api/operator", auth=("x", "p")).json()["orders"][0]["status"], "принят")
+
+    def test_privacy_page_is_public(self):
+        for path in ("/privacy", "/terms"):
+            r = self.http.get(path)
+            self.assertEqual(r.status_code, 200)
+            self.assertIn('id="delete"', r.text)
 
     def test_health_shows_expired_token(self):
         message = {"id": "wamid.2", "from": "77000000000", "type": "text", "text": {"body": "спасибо"}}

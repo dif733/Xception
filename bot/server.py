@@ -58,6 +58,13 @@ def page():
     return FileResponse(Path(__file__).parent / "chat.html")
 
 
+@app.get("/privacy")
+@app.get("/terms")
+def privacy_page():
+    """Meta требует эту страницу, чтобы опубликовать приложение WhatsApp."""
+    return FileResponse(Path(__file__).parent / "privacy.html")
+
+
 @app.get("/health")
 def health():
     return {"ok": True, "gemini": bot.gemini.client is not None, "models": bot.gemini.status, "whatsapp": bool(os.getenv("WHATSAPP_TOKEN")),

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Xception: данные и условия</title>
+<style>
+  body { margin: 0; background: #efe9e1; color: #1d1b19; font: 16px/1.55 system-ui, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 32px 20px 56px; }
+  h1 { margin: 0 0 12px; font-size: 28px; line-height: 1.2; }
+  h2 { margin: 32px 0 8px; font-size: 20px; }
+  p, ul { margin: 0 0 12px; }
+  ul { padding-left: 22px; }
+  a { color: #1f5c4a; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Данные и условия</h1>
+  <p>Xception это учебный прототип бота для хакатона. Его сделала команда участников, это не официальный сервис MK Family. Заказы не готовятся и не доставляются, оплата имитируется.</p>
+  <p><a href="#english">English version</a></p>
+
+  <h2 id="privacy">Какие данные обрабатываются</h2>
+  <ul>
+    <li><b>Сообщения.</b> По ним бот подбирает блюда. Текущий разговор и номер WhatsApp, с которого вы пишете, хранятся в памяти сервера, чтобы ответить вам.</li>
+    <li><b>Тестовые заказы и вопросы оператору.</b> В них записываются последние четыре цифры номера, состав заказа, введённый адрес и текст вопроса, в том числе об аллергии. Их видит команда проекта.</li>
+    <li><b>Статистика.</b> Какие кухни и блюда искали, без номера.</li>
+  </ul>
+  <p>Вводите только вымышленные адреса и не пишите лишнего о себе.</p>
+
+  <h2>Кому передаются данные</h2>
+  <ul>
+    <li><b>Meta</b> доставляет сообщения WhatsApp.</li>
+    <li><b>Google Gemini</b> помогает понять текст сообщения. Перед отправкой номера телефонов и адреса скрываются автоматически, но необычно написанный адрес программа может не узнать. На бесплатном тарифе Google может использовать тексты для улучшения своих продуктов.</li>
+    <li><b>Render</b> предоставляет сервер.</li>
+  </ul>
+  <p>Данные не продаются и не используются для рекламы и рассылок.</p>
+
+  <h2>Сколько хранятся данные</h2>
+  <p>До перезапуска сервера. На бесплатном тарифе Render он засыпает после 15 минут без посетителей, и тогда разговоры, заказы и вопросы стираются.</p>
+
+  <h2 id="delete">Как удалить свои данные</h2>
+  <p>Напишите боту в том же чате: <b>удалить мои данные</b>. Он сразу удалит разговор, ваши тестовые заказы и вопросы.</p>
+
+  <h2 id="terms">Условия использования</h2>
+  <ul>
+    <li>Бот предназначен только для демонстрации и проверки жюри.</li>
+    <li>Цены и блюда взяты из базы организаторов хакатона и могут отличаться от действующих.</li>
+    <li>Бот не гарантирует отсутствие аллергенов. Не полагайтесь на него, если это важно для здоровья.</li>
+    <li>Прототип может быть недоступен или отключён в любое время.</li>
+  </ul>
+
+  <section id="english" lang="en">
+    <h2>Privacy policy and terms in English</h2>
+    <p>Xception is a hackathon prototype of a food ordering bot, built by a team of participants. It is not an official MK Family service. Orders are not fulfilled and payments are simulated.</p>
+    <p><b>Data we process:</b> your messages and WhatsApp number, kept in server memory to reply to you; test orders and questions, stored with the last four digits of your number, the order, the address you typed and the question text; search statistics without your number.</p>
+    <p><b>Who receives it:</b> Meta delivers WhatsApp messages, Google Gemini interprets message text, Render hosts the server. Phone numbers and addresses are masked automatically before text is sent to Gemini, though an unusually written address may be missed. On the free tier Google may use the text to improve its products. We do not sell data or use it for advertising.</p>
+    <p><b>Retention:</b> until the server restarts. It goes to sleep after 15 minutes without visitors, which erases conversations, orders and questions.</p>
+    <p><b>Data deletion:</b> send the bot the message <b>delete my data</b> in the same chat. Your conversation, test orders and questions are deleted immediately.</p>
+    <p><b>Terms:</b> for demonstration only. Prices may be out of date, allergens are not guaranteed to be absent, and the prototype may be switched off at any time.</p>
+  </section>
+</main>
+</body>
+</html>
