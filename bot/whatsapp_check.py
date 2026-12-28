@@ -2,6 +2,7 @@
 
 Результат виден в /health. Ключи, номера и ID туда не попадают.
 """
+import hashlib
 import os
 from datetime import datetime, timedelta, timezone
 
@@ -18,6 +19,32 @@ def graph_error(response) -> str:
         return f"ошибка {response.status_code}, код Meta {response.json()['error']['code']}"
     except (ValueError, KeyError, TypeError):
         return f"ошибка {response.status_code}"
+
+
+SANDBOX = "https://waba-sandbox.360dialog.io/v1/"
+
+
+def sandbox_secret() -> str:
+    """Песочница 360dialog не подписывает сообщения, поэтому адрес webhook содержит секрет, известный только ей и нам."""
+    key = os.getenv("D360_API_KEY", "")
+    return hashlib.sha256(b"webhook:" + key.encode()).hexdigest()[:40] if key else ""
+
+
+async def connect_sandbox(report: dict[str, str]) -> None:
+    """Сообщает песочнице адрес нашего webhook. Адрес сайта Render кладёт в RENDER_EXTERNAL_URL сам."""
+    key, site = os.getenv("D360_API_KEY", ""), os.getenv("RENDER_EXTERNAL_URL", "")
+    if not key:
+        return
+    if not site.startswith("https://"):
+        report["песочница"] = "нет адреса сайта"
+        return
+    target = {"url": f"{site.rstrip('/')}/webhook/360dialog/{sandbox_secret()}"}
+    try:
+        async with httpx.AsyncClient(timeout=15, headers={"D360-API-KEY": key}) as client:
+            response = await client.request("POST", SANDBOX + "configs/webhook", json=target)
+        report["песочница"] = graph_error(response) if response.is_error else "подключена"
+    except httpx.HTTPError as error:
+        report["песочница"] = f"не проверено ({type(error).__name__})"
 
 
 async def check(report: dict[str, str]) -> None:

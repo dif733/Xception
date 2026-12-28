@@ -373,6 +373,25 @@ class Web(unittest.TestCase):
             self.assertEqual(health.json()["whatsapp_last"]["доставка"], shown)
             self.assertNotIn("7701", health.text)
 
+    def test_360dialog_sandbox(self):
+        message = {"id": "wamid.d360", "from": "77010000000", "type": "text", "text": {"body": "рамен"}}
+        body = {"entry": [{"changes": [{"field": "messages", "value": {"messages": [message]}}]}]}
+        refused = SimpleNamespace(is_error=True, status_code=403, text="", json=lambda: {"error": {"code": 131030}})
+        self.assertEqual(self.http.post("/webhook/360dialog/", json=body).status_code, 404)
+        with patch.dict(os.environ, {"D360_API_KEY": "k", "RENDER_EXTERNAL_URL": "https://bot.example"}), \
+                patch.object(server.httpx.AsyncClient, "post", new=AsyncMock(return_value=refused)) as sent:
+            self.assertEqual(self.http.post("/webhook/360dialog/wrong", json=body).status_code, 404)
+            self.assertEqual(sent.await_count, 0)
+            self.assertEqual(self.http.post("/webhook/360dialog/" + server.sandbox_secret(), json=body).status_code, 200)
+            self.assertEqual(sent.await_count, 1)                    # лимит песочницы 25 сообщений: повторов нет
+            self.assertIn("360dialog", sent.await_args.args[0])
+            self.assertEqual((sent.await_args.kwargs["headers"], sent.await_args.kwargs["json"]["to"]), ({"D360-API-KEY": "k"}, "77010000000"))
+            with patch.object(server.httpx.AsyncClient, "request", new=AsyncMock(return_value=SimpleNamespace(is_error=False))) as setup:
+                report = {}
+                asyncio.run(server.connect_sandbox(report))
+            self.assertEqual(report, {"песочница": "подключена"})
+            self.assertEqual(setup.await_args.kwargs["json"]["url"], "https://bot.example/webhook/360dialog/" + server.sandbox_secret())
+
     def test_privacy_page_is_public(self):
         for path in ("/privacy", "/terms"):
             r = self.http.get(path)

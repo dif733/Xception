@@ -26,7 +26,7 @@ from .dialog import Bot
 from .nlu import Gemini
 from .store import Store
 from .texts import T
-from .whatsapp_check import check, graph_error
+from .whatsapp_check import SANDBOX, check, connect_sandbox, graph_error, sandbox_secret
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
@@ -36,7 +36,7 @@ log = logging.getLogger("server")
 @asynccontextmanager
 async def warm_up(_):
     """Первый запрос к Gemini самый долгий, поэтому делаем его при запуске, а не при первом госте."""
-    tasks = [asyncio.create_task(check(whatsapp_last))]
+    tasks = [asyncio.create_task(check(whatsapp_last)), asyncio.create_task(connect_sandbox(whatsapp_last))]
     if bot.gemini.client is not None:
         tasks.append(asyncio.create_task(bot.gemini.call(bot.gemini.models[0], "Сообщение гостя: плов")))
     yield
@@ -131,6 +131,21 @@ async def receive(request: Request, background: BackgroundTasks):
         whatsapp_last["входящее"] = "подпись не сошлась, проверьте WHATSAPP_APP_SECRET"
         return Response(status_code=403)
     whatsapp_last["событие"] = f"{datetime.now(timezone.utc):%H:%M:%S} UTC"          # любое событие от Meta с верной подписью
+    accept(body, background)
+    return Response(status_code=200)               # отвечаем сразу, иначе Meta пришлёт сообщение повторно
+
+
+@app.post("/webhook/360dialog/{secret}")
+async def receive_sandbox(secret: str, request: Request, background: BackgroundTasks):
+    """Тестовая песочница 360dialog: формат сообщений такой же, как у Meta."""
+    expected = sandbox_secret()
+    if not expected or not hmac.compare_digest(secret.encode(), expected.encode()):
+        return Response(status_code=404)
+    accept(await request.body(), background, sandbox=True)
+    return Response(status_code=200)
+
+
+def accept(body: bytes, background: BackgroundTasks, sandbox: bool = False) -> None:
     for entry in json.loads(body).get("entry", []):
         for change in entry.get("changes", []):
             for status in change.get("value", {}).get("statuses", []):        # sent, delivered, read или failed с кодом ошибки
@@ -144,11 +159,10 @@ async def receive(request: Request, background: BackgroundTasks):
                 whatsapp_last.pop("доставка", None)
                 while len(seen) > 10_000:
                     seen.popitem(last=False)
-                background.add_task(answer, message)
-    return Response(status_code=200)               # отвечаем сразу, иначе Meta пришлёт сообщение повторно
+                background.add_task(answer, message, sandbox)
 
 
-async def answer(message: dict) -> None:
+async def answer(message: dict, sandbox: bool = False) -> None:
     phone, user_id = message.get("from"), message.get("from_user_id")
     key = "wa:" + str(phone or user_id)
     if message.get("type") == "text":
@@ -156,14 +170,16 @@ async def answer(message: dict) -> None:
     else:
         reply = T[bot.session(key).language]["text_only"]
     url = f"https://graph.facebook.com/{os.getenv('WHATSAPP_API_VERSION', 'v27.0')}/{os.getenv('WHATSAPP_PHONE_NUMBER_ID')}/messages"
+    headers = {"Authorization": f"Bearer {os.getenv('WHATSAPP_TOKEN')}"}
+    if sandbox:
+        url, headers = SANDBOX + "messages", {"D360-API-KEY": os.getenv("D360_API_KEY", "")}
     payload = {"messaging_product": "whatsapp", "recipient_type": "individual", "type": "text",
                "text": {"body": reply[:4096]}} | ({"to": phone} if phone else {"recipient": user_id})
     try:
         async with httpx.AsyncClient(timeout=15) as client:
-            headers = {"Authorization": f"Bearer {os.getenv('WHATSAPP_TOKEN')}"}
             response = await client.post(url, json=payload, headers=headers)
             whatsapp_last["ответ"] = "отправлен"
-            if response.is_error and "131030" in graph_error(response) and re.fullmatch(r"7\d{10}", phone or ""):
+            if not sandbox and response.is_error and "131030" in graph_error(response) and re.fullmatch(r"7\d{10}", phone or ""):
                 # Номер не в списке получателей. Кабинет Meta может хранить номера на +7 с лишней восьмёркой: пробуем и так.
                 response = await client.post(url, json=payload | {"to": "78" + phone[1:]}, headers=headers)
                 whatsapp_last["ответ"] = "отправлен (номер с 8)"
