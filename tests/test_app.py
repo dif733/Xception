@@ -327,6 +327,31 @@ class Web(unittest.TestCase):
             self.assertEqual(self.http.post("/api/operator/orders/1", json={"status": "чужой"}, auth=("x", "p")).status_code, 400)
             self.assertEqual(self.http.get("/api/operator", auth=("x", "p")).json()["orders"][0]["status"], "принят")
 
+    def self_check(self, *answers):
+        """Ответы Meta по порядку: токен, секрет, номера, подписка (и ещё один на саму подписку)."""
+        replies = [SimpleNamespace(is_error="error" in a, status_code=400 if "error" in a else 200, json=lambda a=a: a) for a in answers]
+        report = {}
+        with patch.dict(os.environ, {"WHATSAPP_TOKEN": "t", "WHATSAPP_PHONE_NUMBER_ID": "55", "WHATSAPP_APP_SECRET": "s"}), \
+                patch.object(server.httpx.AsyncClient, "request", new=AsyncMock(side_effect=replies)) as sent:
+            asyncio.run(server.check(report))
+        return report, [c.args[0] for c in sent.await_args_list]
+
+    def test_self_check_subscribes_account(self):
+        token = {"data": {"is_valid": True, "expires_at": 0, "app_id": "9", "scopes": ["whatsapp_business_messaging", "whatsapp_business_management"],
+                          "granular_scopes": [{"scope": "whatsapp_business_management", "target_ids": ["77"]}]}}
+        phones = {"data": [{"id": "55"}]}
+        report, methods = self.self_check(token, token, phones, {"data": []}, {"success": True})
+        self.assertEqual((report["секрет"], report["подписка"], methods[-1]), ("верный", "добавлена при запуске", "POST"))
+        report, methods = self.self_check(token, token, phones, {"data": [{"whatsapp_business_api_data": {"id": "9"}}]})
+        self.assertEqual((report["подписка"], "POST" in methods), ("была", False))
+        report, methods = self.self_check(token, {"error": {"code": 1}}, {"data": [{"id": "66"}]})
+        self.assertIn("не подошёл", report["секрет"])
+        self.assertIn("не найден", report["номер"])
+        self.assertNotIn("POST", methods)
+
+    def test_self_check_expired_token(self):
+        self.assertIn("код Meta 190", self.self_check({"error": {"code": 190}})[0]["токен"])
+
     def test_privacy_page_is_public(self):
         for path in ("/privacy", "/terms"):
             r = self.http.get(path)

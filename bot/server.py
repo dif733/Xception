@@ -11,6 +11,7 @@ import os
 import secrets
 from collections import OrderedDict
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -24,6 +25,7 @@ from .dialog import Bot
 from .nlu import Gemini
 from .store import Store
 from .texts import T
+from .whatsapp_check import check, graph_error
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
@@ -33,12 +35,12 @@ log = logging.getLogger("server")
 @asynccontextmanager
 async def warm_up(_):
     """Первый запрос к Gemini самый долгий, поэтому делаем его при запуске, а не при первом госте."""
+    tasks = [asyncio.create_task(check(whatsapp_last))]
     if bot.gemini.client is not None:
-        task = asyncio.create_task(bot.gemini.call(bot.gemini.models[0], "Сообщение гостя: плов"))
-        yield
+        tasks.append(asyncio.create_task(bot.gemini.call(bot.gemini.models[0], "Сообщение гостя: плов")))
+    yield
+    for task in tasks:
         task.cancel()
-    else:
-        yield
 
 
 app = FastAPI(lifespan=warm_up, docs_url=None, redoc_url=None, openapi_url=None)
@@ -127,6 +129,7 @@ async def receive(request: Request, background: BackgroundTasks):
     if not signature_ok(body, request.headers.get("X-Hub-Signature-256", "")):
         whatsapp_last["входящее"] = "подпись не сошлась, проверьте WHATSAPP_APP_SECRET"
         return Response(status_code=403)
+    whatsapp_last["событие"] = f"{datetime.now(timezone.utc):%H:%M:%S} UTC"          # любое событие от Meta с верной подписью
     for entry in json.loads(body).get("entry", []):
         for change in entry.get("changes", []):
             for message in change.get("value", {}).get("messages", []):
@@ -138,14 +141,6 @@ async def receive(request: Request, background: BackgroundTasks):
                     seen.popitem(last=False)
                 background.add_task(answer, message)
     return Response(status_code=200)               # отвечаем сразу, иначе Meta пришлёт сообщение повторно
-
-
-def graph_error(response) -> str:
-    """Код ошибки Meta без текста: 190 это истёкший токен, 131030 это номер не в списке получателей."""
-    try:
-        return f"ошибка {response.status_code}, код Meta {response.json()['error']['code']}"
-    except (ValueError, KeyError, TypeError):
-        return f"ошибка {response.status_code}"
 
 
 async def answer(message: dict) -> None:

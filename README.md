@@ -41,7 +41,7 @@ copy .env.example .env
 4. `bot/rules.py`: часы работы, минимум 60 минут, условия доставки.
 5. `bot/dialog.py`: ход разговора, корзина, оформление. Фразы лежат в `bot/texts.py`.
 6. `bot/store.py`, `bot/operator.html`: заказы, вопросы гостей и статистика запросов.
-7. `bot/server.py`: веб-чат и webhook официального WhatsApp Cloud API.
+7. `bot/server.py`: веб-чат и webhook официального WhatsApp Cloud API. `bot/whatsapp_check.py` при запуске проверяет токен и подписывает приложение на аккаунт WhatsApp, итог виден в `/health`.
 
 Модель не выбирает блюда и не пишет ответы гостю, поэтому не может придумать цену или скидку.
 
