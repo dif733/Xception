@@ -366,6 +366,13 @@ class Web(unittest.TestCase):
                 self.assertEqual([c.kwargs["json"]["to"] for c in sent.await_args_list], sent_to)
                 self.assertEqual(server.whatsapp_last["ответ"], status)
 
+    def test_health_shows_delivery(self):
+        for status, shown in (({"status": "delivered", "recipient_id": "77010000000"}, "delivered"), ({"status": "failed", "errors": [{"code": 131026}]}, "failed 131026")):
+            self.post({"entry": [{"changes": [{"value": {"statuses": [status]}}]}]})
+            health = self.http.get("/health")
+            self.assertEqual(health.json()["whatsapp_last"]["доставка"], shown)
+            self.assertNotIn("7701", health.text)
+
     def test_privacy_page_is_public(self):
         for path in ("/privacy", "/terms"):
             r = self.http.get(path)

@@ -133,11 +133,15 @@ async def receive(request: Request, background: BackgroundTasks):
     whatsapp_last["событие"] = f"{datetime.now(timezone.utc):%H:%M:%S} UTC"          # любое событие от Meta с верной подписью
     for entry in json.loads(body).get("entry", []):
         for change in entry.get("changes", []):
+            for status in change.get("value", {}).get("statuses", []):        # sent, delivered, read или failed с кодом ошибки
+                codes = ", ".join(str(e.get("code")) for e in status.get("errors", []))
+                whatsapp_last["доставка"] = f"{status.get('status')} {codes}".strip()
             for message in change.get("value", {}).get("messages", []):
                 if message.get("id") in seen:
                     continue
                 seen[message.get("id")] = None
                 whatsapp_last["входящее"] = "получено"
+                whatsapp_last.pop("доставка", None)
                 while len(seen) > 10_000:
                     seen.popitem(last=False)
                 background.add_task(answer, message)
