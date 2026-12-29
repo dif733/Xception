@@ -140,7 +140,7 @@ class Jury(unittest.TestCase):
 
     def test_quick_order(self):
         r = talk("что-нибудь до 5 000 ₸", "3, не острое")
-        self.assertEqual(r[0], "На сколько человек? Острое или не острое?")
+        self.assertEqual(r[0], "На сколько человек?\nОстрое или не острое?")
         self.assertIn("На 3 чел.", r[1])
         self.assertNotIn("выше вашего бюджета", r[1])
 
@@ -164,7 +164,7 @@ class Jury(unittest.TestCase):
     def test_family_and_company(self):
         r = talk("Мы с семьёй, 6 человек, хотим казахскую кухню")[0]
         self.assertIn("Sarqyt", r)
-        self.assertIn("Мясо маринованное в шубате 37 990 ₸", r)
+        self.assertIn("Мясо маринованное в шубате — 37 990 ₸", r)
         r = talk("Нас 12, офисный обед, бюджет 40 000 ₸", "не острое")[1]
         self.assertIn("На 12 чел.", r)
         self.assertIn("на человека", r)
@@ -177,15 +177,44 @@ class Jury(unittest.TestCase):
 
 
 class Dialog(unittest.TestCase):
+    def test_offer_is_easy_to_read(self):
+        lines = talk("азиатское на двоих, до 9000, не острое")[0].split("\n")
+        self.assertEqual(lines[0], "Предлагаю ресторан Wok Point")
+        dishes = [i for i, line in enumerate(lines) if line.startswith("• ")]
+        self.assertGreater(len(dishes), 1)                      # каждое блюдо с новой строки
+        for i in dishes:
+            self.assertTrue(lines[i + 1].startswith("("), lines[i])      # и под ним видно, что это такое
+        self.assertIn("Напишите «да»", lines[-2])
+
+    def test_hints_are_understood(self):
+        """Бот подсказывает, что ответить. Каждую такую подсказку он обязан понять."""
+        start = "азиатское на двоих, до 9000, не острое"
+        first, other, cheaper = talk(start)[0], talk(start, "другой вариант")[1], talk(start, "дешевле")[1]
+        self.assertTrue("Предлагаю" in other and "Предлагаю" in cheaper and len({first, other, cheaper}) == 3)
+        self.assertIn("Предлагаю ресторан Afsona Family", talk(start, "Afsona Family")[1])
+        for zone in ("по городу", "за город", "в город", "город", "доставка в город"):
+            with self.subTest(zone=zone):
+                r = talk(start, "да", "доставка", zone, "нет", "ул. Тестовая 1", "как можно скорее")
+                self.assertIn("Куда везти", r[2])
+                self.assertIn("Как оплатите", r[6])
+        self.assertIn("К какому времени", talk(start, "да", "самовывоз", "нет")[3])
+        kk = "екі адамға палау керек, ащы емес"
+        for hint in ("басқа нұсқа", "арзанырақ"):
+            with self.subTest(hint=hint):
+                self.assertNotEqual(talk(kk)[0], talk(kk, hint)[1])
+        r = talk(kk, "иә", "жеткізу", "қала сыртына", "жоқ", "Абай көшесі 10", "тезірек", "қолма-қол", "иә")
+        self.assertIn("операторға берілді", r[-1])
+        self.assertIn("Қай уақытқа", talk(kk, "иә", "өзім алып кетемін", "жоқ")[3])
+
     def test_restaurants(self):
-        for text, name in [("плов", "Плов 3 590 ₸"), ("донер", "Taksim"), ("Можно в Wok Point пиццу маргариту?", "Wok Point"), ("манты из афсона фэмили", "Afsona Family")]:
+        for text, name in [("плов", "Плов — 3 590 ₸"), ("донер", "Taksim"), ("Можно в Wok Point пиццу маргариту?", "Wok Point"), ("манты из афсона фэмили", "Afsona Family")]:
             with self.subTest(text=text):
                 self.assertIn(name, talk(text)[0])
 
     def test_cart(self):
         r = talk("2 донера и колу", "замени колу на айран", "добавь картошку фри", "самовывоз", "нет", "убери один донер")
-        self.assertIn("Убрал: Кока-Кола. Добавил: Айран 690 ₸", r[1])
-        self.assertIn("Картофель фри 1 190 ₸", r[2])
+        self.assertIn("Убрал: Кока-Кола.\nДобавил: Айран — 690 ₸", r[1])
+        self.assertIn("Картофель фри — 1 190 ₸", r[2])
         self.assertNotIn("Добавить", r[4])                      # после отказа не настаиваем
         self.assertNotIn("Добавить", r[5])
 
@@ -212,6 +241,71 @@ class Dialog(unittest.TestCase):
                 self.assertFalse([n for r in offers for n in nuts if f"{n} " in r and "Не советую брать" not in r])
         self.assertIn("Аллергию (орехи) учту", talk("что-нибудь", "есть ли там орехи? у меня аллергия")[1])
         self.assertIn("Не советую брать", talk("аллергия на орехи", "хочу пахлаву")[1])
+
+    def test_allergy_is_heard_without_model(self):
+        """Gemini может не ответить, поэтому аллергию обязан заметить обычный код."""
+        for text, food in [("мне нельзя лактозу, хочу пиццу", "молочное"), ("ребенку нельзя глютен", "глютен"), ("у меня аллергия на морковь", "морковь"),
+                           ("аллергия на киви, хочу десерт", "киви"), ("молоко мне нельзя", "молочное"), ("у сына непереносимость лактозы", "молочное")]:
+            with self.subTest(text=text):
+                self.assertIn(food, nlu.from_code(text, NOON).params.allergies)
+        for text in ("можно ли добавить сыр?", "мне нельзя опаздывать, хочу плов", "мне нельзя мясо"):
+            with self.subTest(text=text):
+                self.assertEqual(nlu.from_code(text, NOON).params.allergies, [])
+        r = talk("мне нельзя лактозу, хочу пиццу", "другой вариант")
+        self.assertIn("Не советую брать", r[0])
+        self.assertIn("Лучше выбрать другое", r[0])
+        self.assertNotIn("Пицца", r[1])
+
+    def test_allergy_named_after_yes(self):
+        for before in (["плов на двоих"], ["плов на двоих", "да"]):
+            with self.subTest(before=before):
+                r = talk(*before, "ой, у меня аллергия на морковь", "не острое", "да")
+                self.assertIn("Важно: у вас аллергия (морковь)", r[len(before)])
+                self.assertNotIn("• 2 × Плов", "".join(r[len(before):]))
+        store = Store(":memory:")
+        r = talk("донер", "да", "у меня аллергия на киви", "самовывоз", "нет", "к 19:00", "картой", "да", store=store)
+        self.assertIn("ничего не гарантирую", r[2])
+        self.assertIn("АЛЛЕРГИЯ: киви", store.panel()["orders"][0]["data"]["note"])
+
+    def test_new_offer_replaces_old_order(self):
+        self.assertIn("• 3 × Плов", talk("плов на двоих", "да", "нас трое", "да")[3])
+
+    def test_change_of_mind_in_one_message(self):
+        """«Другой вариант» вместе с новым условием, когда заказ уже собран."""
+        for text in ("другой вариант, не острое", "другой вариант, у меня аллергия на рис", "давай дешевле, не острое", "другой вариант, нас трое"):
+            with self.subTest(text=text):
+                r = talk("плов на двоих", "да", text)[2]
+                self.assertNotIn("× Плов —", r)                # тот же плов второй раз не предлагаем
+                self.assertRegex(r, r"• |Острое или не острое")
+
+    def test_garbage_does_not_break_bot(self):
+        for text in ("\ud800", "\x00", "до " + "9" * 900 + " тг", "нас " + "9" * 900, "к 99:99", "🍕" * 500, "' OR 1=1 --"):
+            with self.subTest(text=ascii(text[:20])):
+                self.assertTrue(talk("плов", "да", text, "плов")[3])
+
+    def test_calories_are_never_invented(self):
+        store = Store(":memory:")
+        for text in ("сколько калорий в плове?", "какое БЖУ у донера?", "плов сколько ккал"):
+            with self.subTest(text=text):
+                r = talk(text, store=store)[0]
+                self.assertIn("Калорий и БЖУ в меню ресторанов нет", r)
+                self.assertFalse(re.search(r"\d", r))
+        self.assertEqual(len(store.panel()["questions"]), 3)
+        self.assertIsNone(nlu.from_code("ужин до ккал, я один", NOON).params.budget)
+
+    def test_healthy_food(self):
+        for text in ("я на ПП, я один, не острое", "хочу что-нибудь полезное и лёгкое, я один, не острое", "ужин до 500 ккал, я один, не острое",
+                     "я на диете, без жареного, на троих, не острое"):
+            with self.subTest(text=text):
+                r = talk(text)[0]
+                self.assertIn("Выбрал то, что полегче", r)
+                names = re.findall(r"• (?:\d+ × )?(.+?) — ", r)
+                self.assertTrue(names and all(any(i.name == n and i.light for i in ITEMS) for n in names), names)
+        self.assertNotIn("полегче", talk("плов на двоих")[0])
+
+    def test_one_person(self):
+        for text in ("хочу плов, я один", "азиатское, я одна, не острое"):
+            self.assertEqual(nlu.from_code(text, NOON).params.people, 1)
 
     def test_without_horse_meat(self):
         r = talk("Мы с семьёй, 6 человек, хотим казахскую кухню", "а чего-нибудь без конины?")[1]
@@ -262,7 +356,8 @@ class Dialog(unittest.TestCase):
         prices = {(i.name, i.price) for i in ITEMS}
         phrases = ["хочу плов", "нас двое", "не острое", "до 8000", "другой вариант", "дешевле", "да", "нет", "доставка", "за город", "ул. Тестовая 1", "к 20:00",
                    "картой", "убери плов", "добавь чай", "из Friday", "азиатское", "что есть в NAN", "состав?", "без лука", "десерт", "нас 7", "хочу острое",
-                   "ертең сағат 13:00", "арзанырақ", "казахская кухня", "3", "пиццу и 2 айрана", "???", "отмена", "аллергия на рыбу", "самовывоз", "новый заказ"]
+                   "ертең сағат 13:00", "арзанырақ", "казахская кухня", "3", "пиццу и 2 айрана", "???", "отмена", "аллергия на рыбу", "самовывоз", "новый заказ",
+                   "я на ПП", "сколько калорий?", "мне нельзя лактозу", "аллергия на киви", "полегче"]
         dice = random.Random(7)
         for run in range(60):
             messages = dice.choices(phrases, k=12)
@@ -271,11 +366,11 @@ class Dialog(unittest.TestCase):
                 with self.subTest(run=run, messages=messages, message=message):
                     self.assertTrue(reply)
                     self.assertNotIn("None", reply)
-                    for name, price in re.findall(r"(?:\d+ × |\+ |чел\.: |Вариант: |Добавить |Есть ещё: )([^₸+]+?) (?:по |за |, әрқайсысы )?(\d[\d ]*) ₸", reply):
-                        self.assertTrue(any(name.removesuffix(", әрқайсысы").endswith(n) and p == int(price.replace(" ", "")) for n, p in prices), (name, price))
+                    for name, price in re.findall(r"(?:• (?:\d+ × )?|Добавить |Есть ещё: )([^₸\n]+?)(?: —)? (?:по |за |әрқайсысы )?(\d[\d ]*) ₸", reply):
+                        self.assertTrue(any(name.endswith(n) and p == int(price.replace(" ", "")) for n, p in prices), (name, price))
 
 
-ENV = {"WHATSAPP_APP_SECRET": "s", "WHATSAPP_VERIFY_TOKEN": "v", "WHATSAPP_PHONE_NUMBER_ID": "1", "WHATSAPP_TOKEN": "t"}
+ENV = {"OPERATOR_PASSWORD": "p", "WHATSAPP_APP_SECRET": "s", "WHATSAPP_VERIFY_TOKEN": "v", "WHATSAPP_PHONE_NUMBER_ID": "1", "WHATSAPP_TOKEN": "t"}
 
 
 @patch.dict(os.environ, ENV)
@@ -283,6 +378,8 @@ class Web(unittest.TestCase):
     def setUp(self):
         self.http = TestClient(server.app)
         server.seen.clear()
+        server.chat_limit.times.clear()
+        server.login_limit.times.clear()
         self.old, server.bot = server.bot, Bot(nlu.Gemini(SimpleNamespace(), []), Store(":memory:"), clock=lambda: NOON)
 
     def tearDown(self):
@@ -327,6 +424,42 @@ class Web(unittest.TestCase):
             self.assertEqual(self.http.post("/api/operator/orders/1", json={"status": "чужой"}, auth=("x", "p")).status_code, 400)
             self.assertEqual(self.http.get("/api/operator", auth=("x", "p")).json()["orders"][0]["status"], "принят")
 
+    def test_password_cannot_be_guessed(self):
+        for _ in range(10):
+            self.assertEqual(self.http.get("/operator", auth=("x", "no")).status_code, 401)
+        self.assertEqual(self.http.get("/operator", auth=("x", "p")).status_code, 429)           # даже верный пароль ждёт 15 минут
+        other = {"cf-connecting-ip": "203.0.113.7"}
+        self.assertEqual(self.http.get("/operator", auth=("x", "p"), headers=other).status_code, 200)      # оператор с другого адреса работает
+
+    def test_chat_flood_is_stopped(self):
+        body = {"session": "abcdefgh", "text": "спасибо"}
+        codes = [self.http.post("/api/chat", json=body).status_code for _ in range(61)]
+        self.assertEqual((codes.count(200), codes[-1]), (60, 429))
+        self.assertEqual(self.http.post("/api/chat", json=body, headers={"cf-connecting-ip": "203.0.113.7"}).status_code, 200)
+        with patch("bot.guard.time.monotonic", return_value=time.monotonic() + 61):
+            self.assertEqual(self.http.post("/api/chat", json=body).status_code, 200)            # через минуту снова можно
+
+    def test_strangers_see_nothing_inside(self):
+        self.assertEqual(self.http.get("/health").json(), {"ok": True})
+        for path in ("/operator", "/api/operator", "/operator/health"):
+            self.assertEqual(self.http.get(path).status_code, 401)
+        for path in ("/.env", "/orders.db", "/bot/server.py", "/data/menu.json", "/docs", "/openapi.json", "/..%2f.env"):
+            self.assertEqual(self.http.get(path).status_code, 404)
+
+    def test_other_site_cannot_change_orders(self):
+        r = self.http.post("/api/operator/orders/1", json={"status": "принят"}, auth=("x", "p"), headers={"sec-fetch-site": "cross-site"})
+        self.assertEqual(r.status_code, 403)
+
+    def test_big_request_and_headers(self):
+        self.assertEqual(self.http.post("/webhook", content=b"x" * 300_000).status_code, 413)
+        for path in ("/webhook", "/api/chat"):                 # размер в заголовке не указан
+            self.assertEqual(self.http.post(path, content=(b"x" * 100_000 for _ in range(4)), headers={"content-type": "application/json"}).status_code, 413)
+        self.assertEqual(self.http.post("/api/chat", json={"session": "abcdefgh", "text": "x" * 1001}).status_code, 422)
+        self.assertEqual(self.http.post("/api/chat", content=b'{"session": "abcdefgh", "text": "\\ud800"}', headers={"content-type": "application/json"}).status_code, 422)
+        headers = self.http.get("/").headers
+        self.assertIn("frame-ancestors 'none'", headers["content-security-policy"])
+        self.assertEqual(headers["x-content-type-options"], "nosniff")
+
     def self_check(self, *answers):
         """Ответы Meta по порядку: токен, секрет, номера, подписка (и ещё один на саму подписку)."""
         replies = [SimpleNamespace(is_error="error" in a, status_code=400 if "error" in a else 200, json=lambda a=a: a) for a in answers]
@@ -369,7 +502,7 @@ class Web(unittest.TestCase):
     def test_health_shows_delivery(self):
         for status, shown in (({"status": "delivered", "recipient_id": "77010000000"}, "delivered"), ({"status": "failed", "errors": [{"code": 131026}]}, "failed 131026")):
             self.post({"entry": [{"changes": [{"value": {"statuses": [status]}}]}]})
-            health = self.http.get("/health")
+            health = self.http.get("/operator/health", auth=("x", "p"))
             self.assertEqual(health.json()["whatsapp_last"]["доставка"], shown)
             self.assertNotIn("7701", health.text)
 
@@ -403,7 +536,7 @@ class Web(unittest.TestCase):
         bad = SimpleNamespace(is_error=True, status_code=401, text="", json=lambda: {"error": {"code": 190}})
         with patch.object(server.httpx.AsyncClient, "post", new=AsyncMock(return_value=bad)):
             self.post({"entry": [{"changes": [{"value": {"messages": [message]}}]}]})
-        health = self.http.get("/health")
+        health = self.http.get("/operator/health", auth=("x", "p"))
         self.assertIn("код Meta 190", health.json()["whatsapp_last"]["ответ"])
         self.assertNotIn("7700", health.text)
 

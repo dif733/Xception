@@ -18,6 +18,7 @@ from .texts import T
 
 Bags = dict[str, Counter]           # ресторан -> {блюдо: количество}
 _DELETE = re.compile(r"\b(?:удали\w*|сотри\w*|стереть)\b.{0,20}\bданные\b|\bдерек\w*.{0,20}(?:жой|ошир)|\bdelete my data\b")
+_CALORIES = re.compile(r"(?:сколько|какая|какой|канша|посчита|подсчита|скажи|узнать|покажи).{0,25}(?:калор|ккал|бжу|белк|углевод|жиров)|(?:калор\w*|ккал|бжу|белка)[^.!]{0,25}\?")
 SOON = timedelta(minutes=80)        # если заказ можно выдать за это время, ресторан считаем открытым
 
 
@@ -33,6 +34,7 @@ class Session:
     budget: int | None = None
     per_person: bool = False
     spicy: bool | None = None
+    light: bool = False                 # просят полегче: ПП, диета
     kids: bool = False
     exclude: list[str] = field(default_factory=list)
     allergies: list[str] = field(default_factory=list)
@@ -58,7 +60,7 @@ class Session:
         return self.budget * (self.people or 1) if self.budget and self.per_person else self.budget
 
     def wish(self, tag: str | None = None) -> Wish:
-        return Wish(self.people or 1, self.limit, self.spicy, self.kids, self.exclude + self.allergies, self.course, tag)
+        return Wish(self.people or 1, self.limit, self.spicy, self.kids, self.exclude + self.allergies, self.course, tag, self.light)
 
 
 def money(n: int) -> str:
@@ -69,9 +71,29 @@ def total(bags: Bags) -> int:
     return sum(i.price * n for bag in bags.values() for i, n in bag.items())
 
 
-def listing(s: Session, bags: Bags) -> str:
-    t = T[s.language]
-    return " + ".join(t["each" if n > 1 else "single"].format(n=n, name=i.name, price=money(i.price)) for bag in bags.values() for i, n in bag.items())
+def about(item: Item, limit: int = 85) -> str:
+    """Коротко, что это за блюдо: начало описания из базы, без своих слов."""
+    text = "" if item.mismatch or item.role == "drink" else item.composition or item.description
+    text = re.split(r"(?<=[а-яё»)])[.!?]\s", text)[0].strip(" .!")
+    text = re.sub(r"\s*,\s*(?=[^\W\d])", ", ", text)          # «лапша,мясо» и «0,5 л»
+    if len(text) > limit:
+        text = text[:limit]
+        text = text.rsplit("," if text.find(",") > 30 else " ", 1)[0]      # лучше целая часть фразы, чем обрывок
+        if text.count("(") > text.count(")"):
+            text = text.rsplit("(", 1)[0]
+        text = text.rstrip(" ,.—–-") + "…"
+    return text
+
+
+def listing(s: Session, bags: Bags, details: bool = False) -> str:
+    """Каждое блюдо с новой строки. details: добавить, что это за блюдо."""
+    t, lines = T[s.language], []
+    for bag in bags.values():
+        for i, n in bag.items():
+            lines.append("• " + t["each" if n > 1 else "single"].format(n=n, name=i.name, price=money(i.price)))
+            if details and about(i):
+                lines.append(f"({about(i)})")
+    return "\n".join(lines)
 
 
 def short(address: str) -> str:
@@ -92,6 +114,7 @@ class Bot:
         return s
 
     async def handle(self, key: str, text: str) -> str:
+        text = text.encode("utf-8", "ignore").decode()      # половинки эмодзи нельзя ни сохранить, ни отправить
         s = self.session(key)
         async with s.lock:                          # два сообщения подряд обрабатываем по очереди
             now = self.clock()
@@ -130,6 +153,10 @@ class Bot:
             self.store.add_question(s.guest, text, now)
             return t["operator"]
 
+        if _CALORIES.search(parse.fold(text)):              # в базе калорий нет, поэтому числа не называем
+            self.store.add_question(s.guest, f"Калории: {text}", now)
+            return t["calories"]
+
         # Ответы на прямой вопрос бота
         bare = text.strip()
         count = re.match(r"(\d{1,3})(?:\s*[,.;!]|\s*$|\s+(?:не|без|остр|ащы))", parse.fold(bare))      # «3, не острое»
@@ -153,6 +180,16 @@ class Bot:
         if s.pending in ("confirm", "fix") and not self.slots(r, address) and any(re.search(pattern, parse.fold(text)) for pattern, _ in FIELDS):
             return self.reopen(s, text, now)
         fresh = self.remember(s, r, address, had_order)
+        if had_order and new:
+            bad = [i.name for bag in (s.cart or s.offer).values() for i in bag if any(i.mentions(a) for a in new)]
+            if bad:
+                s.cart, s.offer, s.upsold = {}, {}, False
+                s.dishes = [d for d in s.dishes if d in p.dishes]      # то же блюдо второй раз не предлагаем
+                return join(t["allergy_cart"].format(name="», «".join(bad), foods=", ".join(new)), self.advise(s, now))
+            if s.cart and not p.dishes:
+                return self.next_step(s, now, t["allergy"].format(foods=", ".join(new)))
+        if s.cart and fresh and p.action not in ("another", "cheaper"):                                # новый набор заменяет старый заказ, а не добавляется к нему
+            s.cart, s.upsold = {}, False
         if p.action == "menu" and not p.dishes:
             return self.show_menu(s, p)
         if had_order and p.action in ("remove", "replace") and p.dishes:
@@ -201,10 +238,10 @@ class Bot:
             return self.advise(s, now)
         if s.cart:
             if p.intent in ("greeting", "thanks", "other"):
-                return t["other"] + " " + s.last_reply if p.intent == "other" and s.last_reply != t["other"] else self.next_step(s, now)
+                return join(t["other"], s.last_reply) if p.intent == "other" and s.last_reply != t["other"] else self.next_step(s, now)
             return self.next_step(s, now)
         if s.offer:
-            return (t["other"] + " " if p.intent == "other" else "") + t["left"].format(items=listing(s, s.offer), total=money(total(s.offer))) + " " + t["yes_hint"]
+            return join(t["other"] if p.intent == "other" else "", t["left"].format(items=listing(s, s.offer), total=money(total(s.offer))), t["yes_hint"])
         if p.intent in ("greeting", "thanks", "other"):
             return t["hello" if p.intent == "greeting" else p.intent]
         return self.advise(s, now)
@@ -242,6 +279,12 @@ class Bot:
             s.budget, s.per_person, fresh = p.budget, p.budget_per_person, True
         if p.spicy is not None and p.spicy != s.spicy:
             s.spicy, fresh = p.spicy, True
+        if p.light and not s.light:
+            s.light, fresh = True, True
+            if not p.dishes:
+                s.dishes = []                       # «я на ПП» после плова: ищем заново, а не тот же плов
+        elif topic and s.light and (s.course == "dessert" or {"fastfood", "bakery"} & set(p.cuisines)):
+            s.light = False
         for name in ("exclude", "allergies"):
             new = [w for w in getattr(p, name) if w not in getattr(s, name)]
             if new:
@@ -309,7 +352,7 @@ class Bot:
         if s.dishes:
             return join(late, self.advise_dishes(s, now))
         vague = not (s.cuisines or s.restaurant or s.kids or s.course != "main")
-        known = s.people or s.budget or s.spicy is not None or s.exclude or s.allergies
+        known = s.people or s.budget or s.spicy is not None or s.exclude or s.allergies or s.light
         if vague and not known and "cuisine" not in s.asked:
             s.asked.add("cuisine")
             s.pending = "cuisine"
@@ -503,10 +546,10 @@ class Bot:
         label = t["just"] if not people or near or s.dishes and people == 1 else t["one"] if people == 1 else t["many"].format(n=people)
         for rid, bag in bags.items():
             r = RESTAURANTS[rid]
-            lines.append(t["advise"].format(name=r["name"], cuisine=r[cuisine], address=short(self.branch(s, rid, now)["address"])))
+            lines.append("\n" + t["advise"].format(name=r["name"], cuisine=r[cuisine], address=short(self.branch(s, rid, now)["address"])))
             if why and len(bags) == 1:
                 lines.append(why)
-            lines.append(t["set"].format(people=label, items=listing(s, {rid: bag}), total=money(total({rid: bag}))))
+            lines.append(t["set"].format(people=label, items=listing(s, {rid: bag}, details=True), total=money(total({rid: bag}))))
         if len(bags) > 1:
             lines.append(t["grand"].format(total=money(total(bags))))
         elif people and people >= 6 and not near:
@@ -514,6 +557,8 @@ class Bot:
         if s.limit and s.limit < total(bags) <= 2 * s.limit:
             lines.append(t["over_dish"].format(over=money(total(bags) - s.limit)))
         items = [i for bag in bags.values() for i in bag]
+        risky = any(i.mentions(food) for i in items for food in s.allergies)
+        variants = [i for i in variants if not any(i.mentions(food) for food in s.allergies)]
         if approx or any(i.approx for i in list(items) + list(variants)):
             lines.append(t["approx"])
         if hot := [i.name for i in items if i.hot]:
@@ -530,13 +575,15 @@ class Bot:
             lines.append(t["allergy"].format(foods=", ".join(hidden)))
         elif s.exclude and not any(i.mentions(f) for f in s.exclude for i in items):
             lines.append(t["exclude"].format(foods=", ".join(s.exclude)))
+        if s.light and all(i.light or i.role == "drink" for i in items):
+            lines.append(t["light"])
         if variants:
             lines.append(t["variants"].format(items=", ".join(t["single"].format(name=i.name, price=money(i.price)) for i in variants)))
         if alt:
             r = RESTAURANTS[alt.rid]
-            lines.append(t["alt"].format(name=r["name"], cuisine=r[cuisine]))
-        lines.append(t["near_q" if near else "go"])
-        return "\n".join(lines).replace("»»", "»")        # каждое сообщение по строкам: так удобнее читать в WhatsApp
+            lines.append("\n" + t["alt"].format(name=r["name"], cuisine=r[cuisine]))
+        lines.append("\n" + t["go_risky" if risky else "near_q" if near else "go"])
+        return join(*lines).strip()
 
     def mild(self, s: Session) -> str:
         t = T[s.language]
@@ -572,7 +619,7 @@ class Bot:
             return self.present(s, {best.rid: best.items}, now, [])
         s.skipped |= {i.id for bag in old.values() for i in bag}
         s.dishes, s.offer = [], {}
-        first = next(iter(old))
+        first = next(iter(old), None)
         offers = [o for rid, tag in self.candidates(s) if self.available(s, rid, now) and (o := propose(rid, s.wish(tag), frozenset(s.skipped)))]
         offers.sort(key=lambda o: (o.rid == first, -o.score))
         if not offers:
@@ -700,6 +747,7 @@ class Bot:
         parts = [t["allergic"].format(foods=", ".join(s.allergies))] if s.allergies else []
         parts += [t["without"].format(foods=", ".join(s.exclude))] if s.exclude else []
         parts += [t["nospicy"]] if s.spicy is False else []
+        parts += [t["s_light"]] if s.light else []
         return "; ".join(parts)
 
     def moment(self, s: Session, now: datetime) -> datetime:
@@ -708,9 +756,9 @@ class Bot:
     def summary(self, s: Session, now: datetime) -> str:
         t = T[s.language]
         lines = [t["summary"]]
-        lines += [f"{RESTAURANTS[rid]['name']}: {listing(s, {rid: bag})}." for rid, bag in s.cart.items()]
+        lines += [f"{RESTAURANTS[rid]['name']}:\n{listing(s, {rid: bag})}" for rid, bag in s.cart.items()]
         paid = s.mode == "delivery" and any(not rules.delivery_quote(total({rid: bag}), s.zone).free for rid, bag in s.cart.items())
-        lines.append(t["s_total"].format(total=money(total(s.cart))) + (t["s_courier"] if paid else "") + ".")
+        lines.append(t["s_total"].format(total=money(total(s.cart))) + (t["s_courier"] if paid else "") + "\n")
         if s.mode == "delivery":
             lines += [t["s_delivery"].format(address=s.address, zone=t[s.zone]), self.delivery_note(s)]
         else:
@@ -718,7 +766,7 @@ class Bot:
         lines += [t["s_time"].format(slot=self.show(s, self.moment(s, now), now)), t["s_pay"].format(pay=t[s.payment])]
         if note := self.note(s):
             lines.append(t["s_note"].format(note=note))
-        return "\n".join([x for x in lines if x] + [t["confirm"]])
+        return join(*lines, "\n" + t["confirm"])
 
     def submit(self, s: Session, now: datetime) -> str:
         t = T[s.language]
@@ -816,7 +864,7 @@ class Bot:
         if not lines:
             return t["no_match"]
         s.pending = "cuisine" if not (s.cart or s.offer) else s.pending
-        return join("\n".join(lines), t["menu_q"])
+        return join(*lines, t["menu_q"])
 
 
 FIELDS = ((r"адрес|мекенжай", ["address", "zone"]), (r"врем|уакыт", ["at"]), (r"оплат|толем", ["payment"]), (r"самовывоз|доставк|жеткиз", ["mode"]))
@@ -836,7 +884,8 @@ def nominative(phrase: str) -> str:
 
 
 def join(*parts: str) -> str:
-    return " ".join(x for x in parts if x).replace("»»", "»")
+    """Каждая мысль с новой строки: так удобнее читать в WhatsApp."""
+    return "\n".join(x for x in parts if x).replace("»»", "»")
 
 
 def parse_at(text: str, now: datetime) -> datetime | None:

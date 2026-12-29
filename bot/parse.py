@@ -57,6 +57,8 @@ def people(text: str) -> int | None:
     for word, count in (_KZ_GROUP | _TOGETHER).items():
         if re.search(rf"\b{word}\b", t):
             return count
+    if re.search(r"\bя (?:буду |тут )?(?:один|одна)\b|^(?:один|одна)$|\bтолько (?:я|мне|себе)\b|\bжалгызбын\b", t):
+        return 1
     for pattern in _PEOPLE:
         if (m := pattern.search(t)) and _num(m[1]) > 0:
             return _num(m[1])
@@ -87,6 +89,8 @@ def budget(text: str) -> Budget | None:
         value = float(re.sub(r"[ .,]", "", raw) if grouped else raw.replace(",", "."))
         if m["mult"]:
             value *= 1000
+        if value > 100_000_000:                    # это не бюджет, а случайный набор цифр
+            continue
         # Голое число считаем деньгами, только если оно похоже на сумму и рядом есть «до», «бюджет», «дейін»
         if m["mult"] or m["cur"] or ((m["pre"] or m["post"]) and value >= 500):
             return Budget(round(value), bool(_PER_PERSON.search(t)))
@@ -125,7 +129,7 @@ def zone(text: str) -> str | None:
     t = fold(text)
     if re.search(r"нур[- ]?сити|келешек|заречн|пригород|\bза город|кала сырт|каладан тыс", t):
         return "suburb"
-    if re.search(r"\bпо городу|\bв (?:самом )?городе|\bв черте города|кала ишинде", t):
+    if re.search(r"\bпо городу|\bв (?:самом )?городе?\b|^город\b|\bв черте города|кала ишинде", t):
         return "city"
     return None
 

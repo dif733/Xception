@@ -18,11 +18,13 @@ from pathlib import Path
 import httpx
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel, Field
 
 from .dialog import Bot
+from .guard import BodyLimit, Limit, address, protect
 from .nlu import Gemini
 from .store import Store
 from .texts import T
@@ -45,10 +47,20 @@ async def warm_up(_):
 
 
 app = FastAPI(lifespan=warm_up, docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(BodyLimit)
+app.middleware("http")(protect)
+chat_limit = Limit(60, 60)                         # сообщений в минуту с одного адреса: хватает нескольким людям за одним Wi-Fi
+login_limit = Limit(10, 15 * 60)                   # неверных паролей за 15 минут
 bot = Bot(Gemini(), Store())
 WHATSAPP = ("WHATSAPP_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN")
-whatsapp_last: dict[str, str] = {}                 # чем кончились последние события, видно в /health (без номеров и текстов)
+whatsapp_last: dict[str, str] = {}                 # чем кончились последние события, видно в /operator/health (без номеров и текстов)
 seen: OrderedDict[str, None] = OrderedDict()       # Meta может прислать одно сообщение несколько раз
+
+
+@app.exception_handler(RequestValidationError)
+async def bad_request(*_):
+    """Не повторяем присланное в ответе: битый символ в нём ломал сам ответ."""
+    return JSONResponse({"detail": "неверный запрос"}, 422)
 
 
 class ChatIn(BaseModel):
@@ -70,19 +82,32 @@ def privacy_page():
 
 @app.get("/health")
 def health():
+    return {"ok": True}                            # посторонним достаточно знать, что сайт работает
+
+
+def diagnostics() -> dict:
     return {"ok": True, "gemini": bot.gemini.client is not None, "models": bot.gemini.status, "whatsapp": bool(os.getenv("WHATSAPP_TOKEN")),
             "whatsapp_missing": [n for n in WHATSAPP if not os.getenv(n)], "whatsapp_last": whatsapp_last}
 
 
 @app.post("/api/chat")
-async def chat(message: ChatIn):
+async def chat(message: ChatIn, request: Request):
+    who = address(request)
+    if chat_limit.full(who):
+        raise HTTPException(429, "Слишком много сообщений, подождите минуту")
+    chat_limit.add(who)
     return {"reply": await bot.handle("web:" + message.session, message.text)}
 
 
 # --- панель оператора: логин любой, пароль из .env ---
-def operator(given: HTTPBasicCredentials = Depends(HTTPBasic())):
-    password = os.getenv("OPERATOR_PASSWORD", "")
+def operator(request: Request, given: HTTPBasicCredentials = Depends(HTTPBasic())):
+    password, who = os.getenv("OPERATOR_PASSWORD", ""), address(request)
+    if login_limit.full(who):
+        raise HTTPException(429, "Слишком много неверных паролей, подождите 15 минут")
+    if request.method != "GET" and request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
+        raise HTTPException(403)                   # менять заказы можно только с нашей страницы
     if not password or not secrets.compare_digest(given.password.encode(), password.encode()):
+        login_limit.add(who)
         raise HTTPException(401, headers={"WWW-Authenticate": "Basic"})
 
 
@@ -93,6 +118,11 @@ class StatusIn(BaseModel):
 @app.get("/operator", dependencies=[Depends(operator)])
 def operator_page():
     return FileResponse(Path(__file__).parent / "operator.html")
+
+
+@app.get("/operator/health", dependencies=[Depends(operator)])
+def operator_health():
+    return diagnostics()
 
 
 @app.get("/api/operator", dependencies=[Depends(operator)])

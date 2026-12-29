@@ -24,6 +24,7 @@ class Wish:
     exclude: list[str] = field(default_factory=list)
     course: str = "main"
     tag: str | None = None
+    light: bool = False                        # просили полегче: ПП, диета
 
 
 @dataclass
@@ -47,6 +48,8 @@ def suits(item: Item, w: Wish) -> bool:
         return False                           # острое сами предлагаем, только если попросили
     if any(item.mentions(food) for food in w.exclude):
         return False
+    if w.light and not item.light and item.role in ("main", "soup", "salad", "side", "snack", "dessert", "kids") and w.course not in ("dessert", "breakfast", "snack"):
+        return False
     if w.exclude and not (item.description or item.composition):
         return False                           # состав неизвестен совсем: не рискуем
     return True
@@ -56,6 +59,8 @@ def pool(rid: str, w: Wish) -> list[Item]:
     roles = COURSES[w.course]
     if w.kids and w.course == "main":
         roles = {"kids"}
+    if w.light and w.course == "main":
+        roles = {"main", "soup", "salad"}      # полегче это часто суп или салат
     limit = next((pattern for r, pattern in CUISINES.get(w.tag or "", []) if r == rid), None)
     out = []
     for i in ITEMS:
@@ -149,7 +154,7 @@ def propose(rid: str, w: Wish, skip: frozenset = frozenset(), items: list[Item] 
 def _add_extras(o: Offer, w: Wish, cap: float) -> None:
     """Компании добавляем общий салат и напитки, если остаётся бюджет."""
     want = [("salad", -(-w.people // 4))]
-    if w.people >= 6:
+    if w.people >= 6 and not w.light:
         want.append(("drink", w.people))
     for role, need in want:
         options = [i for i in ITEMS if i.rid == o.rid and i.role == role and suits(i, w) and not i.mismatch]

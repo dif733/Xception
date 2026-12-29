@@ -51,6 +51,7 @@ class Understood(BaseModel):
     budget: Optional[int] = Field(None, description="Бюджет в тенге")
     budget_per_person: bool = False
     spicy: Optional[bool] = Field(None, description="false: без острого, true: хочет острое, null: не сказано")
+    light: bool = Field(False, description="Просят полезное, лёгкое, диетическое, низкокалорийное, ПП")
     kids: bool = False
     mode: Optional[Literal["delivery", "pickup"]] = None
     zone: Optional[Literal["city", "suburb"]] = Field(None, description="suburb: Нур-Сити, Келешек, Заречный, пригород")
@@ -101,11 +102,18 @@ _RESET = re.compile(r"начать (?:заново|сначала)|сброс|н
 _GREETING = re.compile(r"^(?:привет|здравствуй(?:те)?|добр\w+ (?:день|вечер|утро)|салем\w*(?: берди[а-я]*)?|ассал\w+ .*|салам\w*)[\s!.,)]*$")
 
 
+_LIGHT = re.compile(r"\bпп\b|диет|полезн|правильн\w* питан|здоров\w* (?:ед|пит)|калорийн|калори|ккал|худе|легк(?:ое|ого|ую|ий|ая)\b|полегче|нежирн|не жирн|(?:без|не) жарен|женил (?:тамак|бирдене)|пайдалы")
+_WHO = r"(?:мне|нам|ему|ей|ребенку|детям|сыну|дочке|маме|папе|жене|мужу)"
+_NEVER = re.compile(rf"\b{_WHO} (?:\w+ )?нельзя (?:есть |кушать )?([а-я]+)(?:(?:,| и| или) ([а-я]+))?|\b([а-я]+) {_WHO} нельзя|\b([а-я]+) (?:жеуге )?болмайды")
+_MEAT = ("мясо", "конина", "говядина", "баранина", "курица")
+
+
 def exclusions(text: str) -> tuple[list[str], list[str]]:
     """(чего не класть, на что аллергия)."""
     t = parse.fold(text)
-    allergy = bool(re.search(r"аллерги|непереносим", t))
-    words: list[str] = []
+    never = [g for m in _NEVER.finditer(t) for w in m.groups() if w and (g := menu.food_group(w)) in menu.FOODS]
+    allergy = bool(re.search(r"аллерги|непереносим|целиак", t) or [g for g in never if g not in _MEAT])      # «нельзя лактозу» это про здоровье, «нельзя мясо» нет
+    words: list[str] = list(never)
     for m in re.finditer(r"(?:\bбез|\bкроме|не (?:ем|едим|ест|люблю|любим|перенос\w+)|(?:аллерги\w*|непереносим\w*)(?: (?:на|к))?) ([а-я]+)(?:(?:,| и| или) ([а-я]+))?", t):
         words += [w for w in m.groups() if w]
     words += re.findall(r"([а-я]+?)(?:сыз|сиз)\b", t)
@@ -114,6 +122,9 @@ def exclusions(text: str) -> tuple[list[str], list[str]]:
     if allergy and not any(menu.food_group(w) in menu.FOODS for w in words):      # «есть ли там орехи? у меня аллергия»
         words += [name for pattern, name in menu._FOOD_ASK if pattern.search(t)]
     known = list(dict.fromkeys(g for w in words if (g := menu.food_group(w)) in menu.FOODS))
+    if allergy:                                                 # продукта нет в нашем списке: всё равно запоминаем и ищем это слово в описаниях
+        known += [w for w in re.findall(r"(?:аллерги\w*|непереносимост\w*) на ([а-я]{3,})", t)
+                  if menu.food_group(w) not in menu.FOODS and w not in ("все", "что", "это", "еду", "некоторые", "разные", "продукты")]
     return ([], known) if allergy else (known, [])
 
 
@@ -133,7 +144,7 @@ def from_code(text: str, now: datetime) -> Result:
     dishes, course = [], "drink" if re.search(r"\bпопить\b|ишетин", t) else "soup" if re.search(r"согре(?:в|ть)|жылыт", t) else None
     for name, quantity, rid in ([] if intent != "order" else menu.find_dishes(text)):
         kind = menu.tokens(name)
-        if menu.food_group(name) in allergies:                  # аллерген это не заказ
+        if menu.food_group(name) in allergies or (_LIGHT.search(name) and not menu.search(name).items):      # аллерген и «полезное» это не блюдо
             continue
         if len(kind) == 1 and kind[0] in menu.GENERIC:          # «суп», «что-нибудь сладкое»: раздел, а не блюдо
             course = menu.GENERIC[kind[0]]
@@ -148,6 +159,7 @@ def from_code(text: str, now: datetime) -> Result:
         restaurant=next((rid for rid, pattern in menu.NAMES.items() if re.search(pattern, t)), None),
         people=parse.people(text) or (int(children[1]) or None if children else 2 if _COUPLE.search(t) else None), budget=money.amount if money else None,
         budget_per_person=bool(money and money.per_person), spicy=parse.spicy(text),
+        light=bool(_LIGHT.search(t)),
         kids=bool(re.search(r"\bдет(?:и|ей|ям|ск\w+)\b|ребен|\bбала(?:лар\w*|га|м\w*)?\b", t)),
         mode=parse.mode(text), zone=parse.zone(text), asap=bool(moment and moment.asap))
     return Result(params, moment.at if moment else None, "code", bool(kk_words or _RU_WORDS.search(t)))
@@ -172,7 +184,8 @@ def merge(code: Result, model: Understood, model_name: str, now: datetime) -> Re
         p.budget = None
     if c.intent != "order":
         p.intent = c.intent
-    p.dishes = [d for d in p.dishes if menu.food_group(d.name) not in p.allergies]
+    p.dishes = [d for d in p.dishes if menu.food_group(d.name) not in p.allergies and not (_LIGHT.search(parse.fold(d.name)) and not menu.search(d.name).items)]
+    p.light = c.light or model.light
     p.language = c.language if code.sure else p.language
     p.asap = c.asap or model.asap
     p.kids = c.kids or model.kids
@@ -195,7 +208,7 @@ class Gemini:
     def __init__(self, client=None, models: list[str] | None = None):
         self.client = client
         self.models = models if models is not None else [m.strip() for m in os.getenv("GEMINI_MODELS", "gemini-3.5-flash-lite,gemini-3.6-flash").split(",") if m.strip()]
-        self.status: dict[str, str] = {}          # чем кончился последний запрос, видно в /health
+        self.status: dict[str, str] = {}          # чем кончился последний запрос, видно в /operator/health
         self.paused: dict[str, float] = {}         # модель -> до какого момента её не трогаем
         if client is None and os.getenv("GEMINI_API_KEY"):
             self.client = make_client(os.environ["GEMINI_API_KEY"])
@@ -248,6 +261,7 @@ class Gemini:
             return None
 
     async def understand(self, text: str, now: datetime, last_reply: str = "") -> Result:
+        text = re.sub(r"\d[\d ]*(?:ккал|калори\w*)", "ккал", text, flags=re.I)      # «до 500 ккал» это не бюджет
         code = from_code(text, now)
         if code.params.intent in ("manipulation", "greeting", "thanks", "reset") or (code.params.answer and len(text.split()) <= 3 and not code.params.dishes):
             return code                                         # и так ясно: бережём лимит и время
