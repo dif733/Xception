@@ -568,7 +568,7 @@ class Bot:
             lines.append(t["pepper"].format(items="», «".join(pepper)))
         if odd := [i.name for i in items if i.mismatch]:
             lines.append(t["mismatch"].format(items="», «".join(odd)))
-        for food in [f for f in s.exclude + s.allergies if any(i.mentions(f) for i in items)]:
+        for food in [f for f in dict.fromkeys(s.exclude + s.allergies) if any(i.mentions(f) for i in items)]:
             who = "», «".join(i.name for i in items if i.mentions(food))
             lines.append(t["allergy_yes" if food in s.allergies else "comp_yes"].format(name=who, foods=food))
         if hidden := [f for f in s.allergies if not any(i.mentions(f) for i in items)]:

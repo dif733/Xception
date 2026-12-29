@@ -178,6 +178,7 @@ def merge(code: Result, model: Understood, model_name: str, now: datetime) -> Re
     for name in ("exclude", "allergies"):
         words = [menu.food_group(w) for w in getattr(model, name)] + getattr(c, name)
         setattr(p, name, list(dict.fromkeys(words)))
+    p.exclude = [w for w in p.exclude if w not in p.allergies]      # модель иногда пишет продукт в оба списка
     if p.people is not None and not 1 <= p.people <= 500:
         p.people = None
     if p.budget is not None and p.budget <= 0:

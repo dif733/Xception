@@ -303,6 +303,17 @@ class Dialog(unittest.TestCase):
                 self.assertTrue(names and all(any(i.name == n and i.light for i in ITEMS) for n in names), names)
         self.assertNotIn("полегче", talk("плов на двоих")[0])
 
+    def test_allergy_is_shown_once(self):
+        """Модель может назвать один продукт и аллергией, и исключением."""
+        model = nlu.Understood(dishes=[nlu.Dish(name="пицца")], exclude=["лактоза"], allergies=["молочное"])
+        merged = nlu.merge(nlu.from_code("мне нельзя лактозу, хочу пиццу", NOON), model, "m", NOON).params
+        self.assertEqual((merged.exclude, merged.allergies), ([], ["молочное"]))
+        self.assertEqual(talk("пицца без молочного", "у меня аллергия на молочное, хочу пиццу")[1].count("Не советую брать"), 1)
+
+    def test_company_in_words(self):
+        p = nlu.from_code("хочу чего-нибудь сытного и недорогого для компании из пяти человек", NOON).params
+        self.assertEqual((p.people, p.dishes), (5, []))
+
     def test_one_person(self):
         for text in ("хочу плов, я один", "азиатское, я одна, не острое"):
             self.assertEqual(nlu.from_code(text, NOON).params.people, 1)
