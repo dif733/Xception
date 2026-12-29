@@ -72,9 +72,10 @@ def total(bags: Bags) -> int:
 
 
 def about(item: Item, limit: int = 85) -> str:
-    """Коротко, что это за блюдо: начало описания из базы, без своих слов."""
+    """Коротко, что это за блюдо: первое предложение из базы, где назван хоть один продукт, без своих слов."""
     text = "" if item.mismatch or item.role == "drink" else item.composition or item.description
-    text = re.split(r"(?<=[а-яё»)])[.!?]\s", text)[0].strip(" .!")
+    sentences = re.split(r"(?<=[а-яё»)])[.!?]\s", text)
+    text = next((x for x in sentences if menu.INGREDIENT.search(parse.fold(x))), sentences[0]).strip(" .!?")
     text = re.sub(r"\s*,\s*(?=[^\W\d])", ", ", text)          # «лапша,мясо» и «0,5 л»
     if len(text) > limit:
         text = text[:limit]

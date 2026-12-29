@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 from bot import nlu, server
-from bot.dialog import Bot
+from bot.dialog import Bot, about
 from bot.menu import BY_ID, ITEMS
 from bot.store import Store
 
@@ -309,6 +309,13 @@ class Dialog(unittest.TestCase):
         merged = nlu.merge(nlu.from_code("мне нельзя лактозу, хочу пиццу", NOON), model, "m", NOON).params
         self.assertEqual((merged.exclude, merged.allergies), ([], ["молочное"]))
         self.assertEqual(talk("пицца без молочного", "у меня аллергия на молочное, хочу пиццу")[1].count("Не советую брать"), 1)
+
+    def test_description_names_food_not_slogan(self):
+        for name, food in (("Лапша wok с говядиной", "говядина"), ("Сэндвич с лососем", "лосось"), ("Искандер кефте", "говяжьи")):
+            text = about(next(i for i in ITEMS if i.name == name))
+            self.assertIn(food, text)
+        for i in ITEMS:                                        # только слова из базы
+            self.assertIn(re.sub(r"[\s,…]", "", about(i)), re.sub(r"[\s,…]", "", i.composition or i.description))
 
     def test_company_in_words(self):
         p = nlu.from_code("хочу чего-нибудь сытного и недорогого для компании из пяти человек", NOON).params
